@@ -11,3 +11,13 @@
   final newline, so `echo value | infisical sm secrets update NAME --stdin`
   stores `value`. The new `--keep-newline` flag keeps it. Files named by path
   are stored unchanged.
+
+### Fixed
+
+- Two copies of the wrapper on `PATH` (an installed one and a checkout, say)
+  no longer run each other forever: copies are never taken for the real CLI,
+  and `INFISICAL_REAL_BIN` naming one is an error.
+- `--stdin` and `--keep-newline` work alongside flags the wrapper's registry
+  lacks, which are now learned from the real CLI's `--help`. A command line
+  using them that still doesn't parse gets getopt's error instead of being
+  passed on for the CLI to reject `--stdin`.

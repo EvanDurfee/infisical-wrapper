@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# infisical-wrapper: this line marks the file as the wrapper (iw::is_wrapper)
 #
 # infisical - wrapper around the Infisical CLI.
 #
@@ -7,8 +8,9 @@
 # passed to the real CLI; everything else is passed through untouched.
 #
 # Environment:
-#   INFISICAL_REAL_BIN        Path to the real CLI (default: next `infisical`
-#                             on PATH that is not this script).
+#   INFISICAL_REAL_BIN        Path to the real CLI (default: the first
+#                             `infisical` on PATH that is not a copy of this
+#                             wrapper).
 #   INFISICAL_WRAPPER_DRY_RUN When non-empty, print the command that would be
 #                             run (shell-quoted) instead of running it.
 
@@ -132,18 +134,39 @@ iw::die() {
     exit 1
 }
 
+# The text on line 2 of this script that iw::is_wrapper looks for.
+readonly IW_MARKER='infisical-wrapper: this line marks the file as the wrapper'
+
+# Whether FILE is this wrapper or a copy of it (of any version that has the
+# marker line), by its first few hundred bytes.
+iw::is_wrapper() {
+    local head=""
+    { IFS= read -r -N 512 head <"$1"; } 2>/dev/null
+    [[ $head == *"$IW_MARKER"* ]]
+}
+
 # Print the path of the real infisical binary.
+#
+# Copies of the wrapper (this one, symlinks to it, or other copies, such as an
+# installed one and a checkout both on PATH) are never the answer: running one
+# would run the wrapper again, and two copies that each picked the other would
+# run each other forever.
 iw::real_bin() {
+    local candidate
     if [[ -n ${INFISICAL_REAL_BIN:-} ]]; then
+        candidate=$INFISICAL_REAL_BIN
+        # A bare name is looked up on PATH by exec, so check what it finds.
+        if [[ $candidate != */* ]]; then
+            candidate=$(type -P -- "$candidate") || candidate=$INFISICAL_REAL_BIN
+        fi
+        if iw::is_wrapper "$candidate"; then
+            iw::die "INFISICAL_REAL_BIN ($INFISICAL_REAL_BIN) is a copy of this wrapper, not the real CLI"
+        fi
         printf '%s\n' "$INFISICAL_REAL_BIN"
         return
     fi
-    local self candidate
-    self=$(realpath -- "${BASH_SOURCE[0]}")
     while IFS= read -r candidate; do
-        if [[ $(realpath -- "$candidate") == "$self" ]]; then
-            continue
-        fi
+        iw::is_wrapper "$candidate" && continue
         printf '%s\n' "$candidate"
         return
     done < <(type -ap "$IW_NAME")
@@ -310,8 +333,11 @@ iw::handler_name() {
 #
 # iw::parse PATH ARGS...
 #
-# Parses ARGS with GNU getopt against the flags that apply to PATH. Returns
-# non-zero (without printing) if getopt rejects the arguments, so callers can
+# Parses ARGS with GNU getopt against the flags that apply to PATH: the
+# registry's, plus, if those don't parse ARGS, the ones the real CLI's
+# `PATH --help` lists (so a flag added by a newer CLI doesn't stop the wrapper
+# from working). Returns non-zero (without printing) if getopt still rejects
+# the arguments, with getopt's error message in IW_PARSE_ERROR, so callers can
 # fall back to passing through and let the real CLI report the error.
 #
 # Sets:
@@ -327,29 +353,53 @@ iw::parse() {
     IW_OPT_VALUES=()
     IW_OPT_KINDS=()
     IW_ARGS=()
+    IW_PARSE_ERROR=""
 
     local -A short_to_long=() kind_of=()
-    local shortopts="" longopts="" spec suffix
+    local shortopts="" longopts="" spec
+
+    # iw::_add_flag LONG SHORT KIND: add a flag unless one by that name (long,
+    # or short) is already there.
+    iw::_add_flag() {
+        [[ -z ${kind_of[$1]-} ]] || return 0
+        kind_of[$1]=$3
+        # Booleans take an optional argument so --flag=false works.
+        if [[ $3 == value ]]; then
+            longopts+=${longopts:+,}$1:
+        else
+            longopts+=${longopts:+,}$1::
+        fi
+        if [[ -n $2 && -z ${short_to_long[$2]-} ]]; then
+            short_to_long[$2]=$1
+            shortopts+=$2
+            [[ $3 == bool ]] || shortopts+=:
+        fi
+    }
+
     while IFS= read -r spec; do
         [[ -n $spec ]] || continue
         iw::split_spec "$spec"
-        kind_of[$IW_SPEC_LONG]=$IW_SPEC_KIND
-        # Booleans take an optional argument so --flag=false works.
-        suffix='::'
-        [[ $IW_SPEC_KIND == bool ]] || suffix=':'
-        longopts+=${longopts:+,}$IW_SPEC_LONG$suffix
-        if [[ -n $IW_SPEC_SHORT ]]; then
-            short_to_long[$IW_SPEC_SHORT]=$IW_SPEC_LONG
-            if [[ $IW_SPEC_KIND == value ]]; then
-                shortopts+=$IW_SPEC_SHORT:
-            else
-                shortopts+=$IW_SPEC_SHORT
-            fi
-        fi
+        iw::_add_flag "$IW_SPEC_LONG" "$IW_SPEC_SHORT" "$IW_SPEC_KIND"
     done < <(iw::flags_for "$path")
 
     local parsed
-    parsed=$(getopt -q -n "$IW_NAME" -o "$shortopts" -l "$longopts" -- "$@") || return 1
+    if ! parsed=$(getopt -q -n "$IW_NAME" -o "$shortopts" -l "$longopts" -- "$@"); then
+        # Perhaps a flag the registry lacks: learn the CLI's and try again.
+        local long s
+        local -A help_short=()
+        iw::load_help_flags "$path"
+        for s in "${!IW_HELP_SHORT[@]}"; do
+            help_short[${IW_HELP_SHORT[$s]}]=$s
+        done
+        for long in "${!IW_HELP_KIND[@]}"; do
+            iw::_add_flag "$long" "${help_short[$long]-}" "${IW_HELP_KIND[$long]}"
+        done
+        if ! parsed=$(getopt -q -n "$IW_NAME" -o "$shortopts" -l "$longopts" -- "$@"); then
+            IW_PARSE_ERROR=$(getopt -n "$IW_NAME" -o "$shortopts" -l "$longopts" \
+                -- "$@" 2>&1 >/dev/null) || true
+            return 1
+        fi
+    fi
     eval "set -- $parsed"
 
     local opt name
@@ -454,7 +504,17 @@ iw::run() {
 # With bare names but no --file/--stdin, if stdin is a terminal the user is
 # prompted (without echo) for each name's value.
 iw::secret_value_from_file() {
-    iw::parse "$IW_PATH" "$@" || iw::passthrough
+    if ! iw::parse "$IW_PATH" "$@"; then
+        # Passing the wrapper's flags through would only get them rejected,
+        # hiding the real problem: report that instead.
+        iw::without_wrapper_flags "$@"
+        if ((${#IW_CLI_ARGS[@]} != $#)); then
+            [[ -z $IW_PARSE_ERROR ]] || printf '%s\n' "$IW_PARSE_ERROR" >&2
+            iw::die "can't use --stdin or --keep-newline: the arguments of" \
+                "'$IW_PATH' don't parse (unknown flag, or a flag missing its value?)"
+        fi
+        iw::passthrough
+    fi
     if iw::opt_index help >/dev/null; then
         iw::without_wrapper_flags "${IW_ORIG_ARGS[@]}"
         iw::exec "${IW_CLI_ARGS[@]}"
@@ -592,6 +652,11 @@ readonly IW_DIR_NOSPACE=2 IW_DIR_NOFILE=4
 declare -A IW_HELP_KIND=() IW_HELP_SHORT=()
 IW_HELP_LOADED=""
 
+# Connection flags and token for iw::lookup, set from the command line by
+# iw::complete; none outside completion.
+IW_CTX_ARGS=()
+IW_CTX_TOKEN=""
+
 # Fill IW_HELP_* from `PATH --help`, once. Leaves them empty if that fails.
 iw::load_help_flags() {
     [[ -z $IW_HELP_LOADED ]] || return 0
@@ -669,9 +734,10 @@ iw::flag_lookup() {
     IW_FLAG_KIND=${IW_HELP_KIND[$long]}
 }
 
-# Run the real CLI for a completion lookup, with the connection flags from the
-# command line being completed. Output (JSON, usually) goes to stdout, which
-# callers must pipe straight into a filter.
+# Run the real CLI for a lookup (completion candidates, or a command's
+# --help), with the connection flags from the command line being completed.
+# Output (JSON, usually) goes to stdout, which callers must pipe straight into
+# a filter.
 iw::lookup() {
     local real
     real=$(iw::real_bin)

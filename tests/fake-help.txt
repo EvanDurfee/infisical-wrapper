@@ -1,0 +1,14 @@
+Usage:
+  infisical [command]
+
+Examples:
+  --not-a-flag string   (examples aren't flags)
+
+Flags:
+      --fake-bool            an unregistered boolean flag
+  -z, --fake-short string    an unregistered flag with a short name
+      --fake-value string    an unregistered flag that takes a value
+  -h, --help                 help for this command
+
+Global Flags:
+      --fake-global stringArray   an unregistered global flag

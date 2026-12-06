@@ -19,8 +19,10 @@ Put `bin/` ahead of the real CLI on your `PATH`:
 export PATH="$PWD/bin:$PATH"
 ```
 
-The wrapper runs the next `infisical` on `PATH` that isn't itself. Set
-`INFISICAL_REAL_BIN` to point it at a specific binary instead.
+The wrapper runs the first `infisical` on `PATH` that isn't a copy of the
+wrapper (copies are recognized by the marker on line 2 of the script), so an
+installed copy and a checkout can both be on `PATH`. Set `INFISICAL_REAL_BIN`
+to point it at a specific binary instead.
 
 ## Features
 
@@ -114,11 +116,18 @@ seconds (default 5).
 ## How it works
 
 Commands with a handler are parsed with GNU getopt and rewritten; everything
-else, including anything getopt rejects (such as flags the wrapper doesn't
-know yet), is passed to the real CLI unchanged.
+else is passed to the real CLI unchanged.
+
+Flags the wrapper's registry lacks (say, ones a newer CLI added) are learned
+from the real CLI's `--help` when needed, so they work alongside the wrapper's
+own flags. A command line that still doesn't parse is passed to the CLI
+unchanged, for it to report the error, unless it uses `--stdin` or
+`--keep-newline`: the CLI would only reject those, so the wrapper reports
+getopt's error instead.
 
 To add a command, register its flags in `IW_FLAGS`, its path in
 `IW_COMMANDS`, and define a handler named `iw_cmd__<path words joined by __>`.
+Flags only the wrapper has also go in `IW_WRAPPER_FLAGS`.
 
 Set `INFISICAL_WRAPPER_DRY_RUN=1` to print the command that would run instead
 of running it.

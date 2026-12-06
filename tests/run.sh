@@ -146,6 +146,8 @@ newline_file=$(mktemp)
 printf 'abc\n' >"$newline_file"
 expect_bytes '61 62 63 0a' '' sm secrets update A --file "$newline_file"
 rm -f -- "$newline_file"
+# With a flag only the CLI's --help knows (the fake CLI serves fake-help.txt).
+expect_bytes '61 62 63' 'abc\n' sm secrets update A --stdin --fake-value x
 
 # --- update: --file keeps its meaning without a bare name ------------------
 expect 'REAL secrets-manager secrets update --file=.env' \
@@ -165,6 +167,67 @@ expect 'REAL secrets set A=1' \
 expect 'REAL --version' \
     --version
 expect 'REAL'
+
+# --- flags the registry lacks (a newer CLI's) --------------------------------
+# The wrapper learns them from the CLI's --help (fake-help.txt), so --stdin
+# still works alongside them.
+
+# expect_learned "EXPECTED OUTPUT" ARGS...
+#   Like expect, but against a fake CLI whose --help lists flags the registry
+#   lacks. The fake's path in the output is shown as REAL.
+expect_learned() {
+    local want=$1 got real=$here/fake-infisical-api quoted
+    shift
+    printf -v quoted '%q' "$real"
+    got=$(INFISICAL_REAL_BIN=$real "$wrapper" "$@" 2>&1)
+    got=${got//"$quoted"/REAL}
+    if [[ $got == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (learned flags): infisical %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+    fi
+}
+
+expect_learned 'REAL secrets-manager secrets update --fake-value=x A=@/dev/fd/10' \
+    sm secrets update A --stdin --fake-value x
+expect_learned 'REAL secrets-manager secrets set --fake-short=v --fake-bool A=@/dev/fd/10' \
+    sm secrets set -z v --fake-bool A --file -
+expect_learned 'REAL secrets-manager secrets create --fake-global=g --env=dev A=@./key.pem' \
+    sm secrets create --fake-global g A --file ./key.pem --env dev
+expect_learned 'REAL secrets-manager secrets update --fake-bool=false --file=/dev/stdin' \
+    sm secrets update --stdin --fake-bool=false
+# Without the wrapper's flags, a command line that still doesn't parse goes
+# to the CLI unchanged, for it to report the error.
+expect_learned 'REAL sm secrets update A=1 --bogus' \
+    sm secrets update A=1 --bogus
+expect_learned 'REAL sm secrets update A=1 --fake-value' \
+    sm secrets update A=1 --fake-value
+
+# expect_unparsed "EXPECTED STDERR LINE" ARGS...
+#   With the wrapper's flags, it fails instead, with getopt's reason (the CLI
+#   would only complain about --stdin), and runs nothing.
+expect_unparsed() {
+    local want=$1 got rc=0
+    shift
+    got=$(INFISICAL_REAL_BIN=$here/fake-infisical-api "$wrapper" "$@" 2>&1) || rc=$?
+    if ((rc != 0)) && grep -qxF -- "$want" <<<"$got" &&
+        grep -qF "can't use --stdin or --keep-newline" <<<"$got" &&
+        ! grep -q fake-infisical-api <<<"$got"; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (unparsed): infisical %s\n  want line: %s\n  got (exit %d):\n%s\n' \
+            "$*" "$want" "$rc" "$got"
+    fi
+}
+
+expect_unparsed "infisical: unrecognized option '--bogus'" \
+    sm secrets update A --stdin --bogus
+expect_unparsed "infisical: option '--fake-value' requires an argument" \
+    sm secrets update A --keep-newline --file - --fake-value
+expect_unparsed "infisical: unrecognized option '--bogus=1'" \
+    sm secrets set --bogus=1 --stdin
 
 # --- interactive prompt (needs a pty; uses util-linux `script`) ------------
 # expect_prompt INPUT EXPECTED-LINE ARGS...
@@ -418,6 +481,68 @@ else
     fail=$((fail + 1))
     printf 'FAIL (complete, wrapper flags):\n  want: %s\n  got:  %s\n' "$want" "$(<"$comp_log")"
 fi
+
+# --- finding the real CLI ----------------------------------------------------
+# Copies of the wrapper on PATH (or in INFISICAL_REAL_BIN) are skipped, never
+# run: two copies that each ran the other would loop forever.
+bin_dir=$(mktemp -d)
+trap 'rm -rf -- "${secret_file-}" "$comp_log" "$comp_secret" "$bin_dir"' EXIT
+mkdir -- "$bin_dir"/{a,b,link,real,tools}
+# Just what the wrapper needs, for a PATH with no infisical at all on it.
+for tool in env bash getopt timeout; do
+    ln -s -- "$(type -P "$tool")" "$bin_dir/tools/$tool"
+done
+cp -- "$wrapper" "$bin_dir/a/infisical"
+cp -- "$wrapper" "$bin_dir/b/infisical"
+ln -s -- "$wrapper" "$bin_dir/link/infisical"
+printf '#!/bin/sh\necho "real CLI: $*"\n' >"$bin_dir/real/infisical"
+chmod +x -- "$bin_dir/real/infisical"
+
+# expect_found "EXPECTED OUTPUT (a glob)" DIRS [VAR=VALUE...] COMMAND ARGS...
+#   Runs COMMAND with DIRS (":"-separated, under $bin_dir) ahead of PATH, not
+#   in dry-run mode, and with no INFISICAL_REAL_BIN unless one is given. With
+#   "tools" among DIRS, they are the whole PATH.
+expect_found() {
+    local want=$1 dirs=$2 dir path="" got rc=0
+    shift 2
+    IFS=: read -ra dirs <<<"$dirs"
+    local IFS=:
+    for dir in "${dirs[@]}"; do
+        path+=$bin_dir/$dir:
+    done
+    [[ :${dirs[*]}: == *:tools:* ]] || path+=$PATH
+    got=$(env -u INFISICAL_REAL_BIN -u INFISICAL_WRAPPER_DRY_RUN PATH="${path%:}" \
+        "$@" 2>&1) || rc=$?
+    # shellcheck disable=SC2053  # WANT is a glob
+    if ((rc != 124)) && [[ $got == $want ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (real CLI, PATH=%s): %s\n  want: %s\n  got (exit %d): %s\n' \
+            "$path" "$*" "$want" "$rc" "$got"
+    fi
+}
+
+# Each run is under timeout: a wrapper that runs itself never finishes.
+expect_found 'real CLI: --version' a:b:real timeout 10 infisical --version
+expect_found 'real CLI: --version' b:a:real timeout 10 infisical --version
+expect_found 'real CLI: --version' a:b:real timeout 10 "$bin_dir/b/infisical" --version
+expect_found 'real CLI: --version' link:a:real timeout 10 infisical --version
+expect_found 'real CLI: --version' a:link:b:real timeout 10 "$wrapper" --version
+expect_found 'real CLI: x' a:b \
+    INFISICAL_REAL_BIN="$bin_dir/real/infisical" timeout 10 infisical x
+expect_found '*could not find the real infisical CLI*' a:b:link:tools \
+    timeout 10 infisical --version
+# INFISICAL_REAL_BIN naming a copy of the wrapper, by path or by a name that
+# PATH resolves to one, is an error rather than a loop.
+expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
+    INFISICAL_REAL_BIN="$bin_dir/b/infisical" timeout 10 infisical --version
+expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
+    INFISICAL_REAL_BIN="$bin_dir/link/infisical" timeout 10 infisical --version
+expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
+    INFISICAL_REAL_BIN=infisical timeout 10 infisical --version
+expect_found 'real CLI: --version' real:a \
+    INFISICAL_REAL_BIN=infisical timeout 10 "$bin_dir/a/infisical" --version
 
 # --- the registry against the real CLI --------------------------------------
 # Every registered command's flags must match the real CLI's --help: the same

@@ -7,10 +7,20 @@
 # running processes have the secret in their command line or environment.
 #
 # If FAKE_HEX is set, print each value's exact bytes in hex instead.
+#
+# Answers --help with fake-help.txt, which lists flags the wrapper's registry
+# lacks, as a newer CLI's help might.
 
 # Reject the wrapper's own flags as the real CLI does (see fake-reject-flags).
 # shellcheck source=tests/fake-reject-flags
 source "$(dirname -- "${BASH_SOURCE[0]}")/fake-reject-flags"
+
+case " $* " in
+    *" --help "*)
+        cat "$(dirname -- "${BASH_SOURCE[0]}")/fake-help.txt"
+        exit 0
+        ;;
+esac
 
 printf 'ARGS:'
 printf ' %s' "$@"
