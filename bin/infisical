@@ -171,6 +171,30 @@ iw::passthrough() {
     iw::exec "${IW_ORIG_ARGS[@]}"
 }
 
+# iw::without_wrapper_flags ARGS...
+#
+# Set IW_CLI_ARGS to ARGS minus the wrapper's own flags (IW_WRAPPER_FLAGS, as
+# --flag or --flag=VALUE) before any "--". The real CLI rejects them as
+# unknown, so they must be removed wherever its answer is wanted regardless.
+iw::without_wrapper_flags() {
+    IW_CLI_ARGS=()
+    local arg name
+    while (($#)); do
+        arg=$1
+        shift
+        if [[ $arg == -- ]]; then
+            IW_CLI_ARGS+=("$arg" "$@")
+            return
+        fi
+        name=${arg#--}
+        name=${name%%=*}
+        if [[ $arg == --?* && -n $name && -n ${IW_WRAPPER_FLAGS[$name]-} ]]; then
+            continue
+        fi
+        IW_CLI_ARGS+=("$arg")
+    done
+}
+
 # Split a flag spec into IW_SPEC_LONG, IW_SPEC_SHORT ("" if none) and
 # IW_SPEC_KIND ("value" or "bool").
 iw::split_spec() {
@@ -431,7 +455,10 @@ iw::run() {
 # prompted (without echo) for each name's value.
 iw::secret_value_from_file() {
     iw::parse "$IW_PATH" "$@" || iw::passthrough
-    iw::opt_index help >/dev/null && iw::passthrough
+    if iw::opt_index help >/dev/null; then
+        iw::without_wrapper_flags "${IW_ORIG_ARGS[@]}"
+        iw::exec "${IW_CLI_ARGS[@]}"
+    fi
 
     iw::take_bool_opt stdin
     local stdin=$IW_BOOL
@@ -864,8 +891,8 @@ iw::complete_flag_names() {
 
 # iw::complete MODE ARGS...   (MODE is __complete or __completeNoDesc)
 iw::complete() {
-    local nodesc=""
-    [[ $1 == __completeNoDesc ]] && nodesc=1
+    local mode=$1 nodesc=""
+    [[ $mode == __completeNoDesc ]] && nodesc=1
     shift
     (($#)) || iw::passthrough
     local cur=${!#}
@@ -873,6 +900,13 @@ iw::complete() {
 
     iw::resolve "${words[@]}"
     local path=$IW_PATH
+
+    # Whatever is passed on to the real CLI (by iw::passthrough or
+    # iw::complete_flag_names) must leave out the wrapper's flags: the CLI
+    # would reject them and offer nothing at all. CUR stays, since the CLI
+    # only matches it against candidates and never parses it as a flag.
+    iw::without_wrapper_flags "${words[@]}"
+    IW_ORIG_ARGS=("$mode" "${IW_CLI_ARGS[@]}" "$cur")
 
     # Walk the remaining words, collecting flag values and positional args.
     #   IW_CTX_OPTS[long]  the value of each flag given with one

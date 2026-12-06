@@ -85,8 +85,13 @@ expect 'REAL secrets-manager secrets set --file=.env' \
     sm secrets set --file .env
 expect 'REAL secrets-manager secrets set --file=/dev/stdin' \
     sm secrets set --stdin
-expect 'REAL sm secrets set MYSECRET --stdin --help' \
+# --help goes to the real CLI, without the wrapper's flags (it rejects them).
+expect 'REAL sm secrets set MYSECRET --help' \
     sm secrets set MYSECRET --stdin --help
+expect 'REAL sm secrets update -h MYSECRET' \
+    sm secrets update --keep-newline=false -h MYSECRET --stdin=true
+expect 'REAL sm secrets update --help -- --stdin' \
+    sm secrets update --help -- --stdin
 expect_error secrets-manager secrets set A B --file -
 expect_error secrets-manager secrets set MYSECRET --stdin --file ./x
 
@@ -338,6 +343,13 @@ expect_complete '--fake-flag|--stdin|:4' sm secrets update X --keep-newline -
 expect_complete '--fake-flag|--keep-newline|:4' sm secrets update --k
 expect_complete '--fake-flag|:4' sm secrets update --f
 expect_complete '--fake-flag|:4' sm secrets get -
+# The wrapper's flags are kept from the real CLI, which would reject them and
+# offer nothing; but not the word being completed, which it doesn't parse.
+expect_complete '--fake-flag|:4' sm secrets update X --stdin --keep-newline -
+expect_complete '--fake-flag|:4' sm secrets update X --stdin=true --keep-newline=false -
+expect_complete '--fake-flag|:4' sm secrets create --stdin ''
+expect_complete '--fake-flag|:4' --keep-newline sm secrets create X ''
+expect_complete '--fake-flag|--stdin|:4' sm secrets update --stdin
 # Everything else goes to the real CLI.
 expect_complete '--fake-flag|:4' sm secrets ''
 expect_complete '--fake-flag|:4' sm secrets create ''
@@ -392,6 +404,20 @@ for flag in -eprod -e=prod; do
         printf 'FAIL (complete, %s): log:\n%s\n' "$flag" "$(<"$comp_log")"
     fi
 done
+
+# The real CLI is asked about the command line minus the wrapper's flags, up to
+# a "--" (after which they are arguments, not flags).
+: >"$comp_log"
+INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+    FAKE_LOG=$comp_log "$wrapper" __completeNoDesc sm secrets create --stdin X \
+    --keep-newline=true --env dev -- --stdin --keep-newline >/dev/null 2>&1
+want='ARGS: __completeNoDesc sm secrets create X --env dev -- --stdin --keep-newline TOKEN_ENV:'
+if [[ $(<"$comp_log") == "$want" ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (complete, wrapper flags):\n  want: %s\n  got:  %s\n' "$want" "$(<"$comp_log")"
+fi
 
 # --- the registry against the real CLI --------------------------------------
 # Every registered command's flags must match the real CLI's --help: the same

@@ -13,6 +13,10 @@ if [[ -n ${FAKE_LOG:-} ]]; then
     printf 'ARGS:%s TOKEN_ENV:%s\n' "$(printf ' %s' "$@")" "${INFISICAL_TOKEN:-}" >>"$FAKE_LOG"
 fi
 
+# Reject the wrapper's own flags as the real CLI does (see fake-reject-flags).
+# shellcheck source=tests/fake-reject-flags
+source "$(dirname -- "${BASH_SOURCE[0]}")/fake-reject-flags"
+
 env=dev path=/ imports=true
 for a; do
     case $a in

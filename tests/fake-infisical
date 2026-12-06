@@ -7,6 +7,11 @@
 # running processes have the secret in their command line or environment.
 #
 # If FAKE_HEX is set, print each value's exact bytes in hex instead.
+
+# Reject the wrapper's own flags as the real CLI does (see fake-reject-flags).
+# shellcheck source=tests/fake-reject-flags
+source "$(dirname -- "${BASH_SOURCE[0]}")/fake-reject-flags"
+
 printf 'ARGS:'
 printf ' %s' "$@"
 printf '\n'

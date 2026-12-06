@@ -1,0 +1,36 @@
+# shellcheck shell=bash
+# Sourced by the fake CLIs: fail, as the real CLI (cobra) does, if the
+# arguments hold a flag the real CLI doesn't have. Those are the wrapper's own
+# flags (IW_WRAPPER_FLAGS), which it must never pass on.
+#
+# Only the wrapper's flags are rejected, not every flag the fakes don't know:
+# tests use made-up flags (--bogus, --fake-*) to stand for real CLI flags the
+# wrapper's registry lacks.
+#
+# Like cobra:
+#   - parsing stops at "--";
+#   - for __complete, the last argument is the word being completed, which is
+#     only matched against, never parsed;
+#   - __complete reports the error on stderr and prints just the default
+#     directive (:0); any other command prints an error and exits 1.
+
+fake_parsed=("$@")
+if [[ ${1-} == __complete* ]]; then
+    fake_parsed=("${@:1:$#-1}")
+fi
+for fake_arg in "${fake_parsed[@]}"; do
+    [[ $fake_arg != -- ]] || break
+    case $fake_arg in
+        --stdin | --stdin=* | --keep-newline | --keep-newline=*)
+            if [[ ${1-} == __complete* ]]; then
+                printf 'Error while parsing flags from args: unknown flag: %s\n' \
+                    "${fake_arg%%=*}" >&2
+                printf ':0\n'
+                exit 0
+            fi
+            printf 'Error: unknown flag: %s\n' "${fake_arg%%=*}" >&2
+            exit 1
+            ;;
+    esac
+done
+unset fake_parsed fake_arg
