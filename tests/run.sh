@@ -37,22 +37,22 @@ expect_error() {
 }
 
 # --- update: value from stdin / file ---------------------------------------
-expect 'REAL secrets-manager secrets update MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets update MYSECRET=@/dev/fd/10' \
     secrets-manager secrets update MYSECRET --file -
-expect 'REAL secrets-manager secrets update MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets update MYSECRET=@/dev/fd/10' \
     sm secrets update MYSECRET --file=-
 expect 'REAL secrets-manager secrets update MYSECRET=@./key.pem' \
     secrets-manager secrets update --file ./key.pem MYSECRET
-expect 'REAL secrets-manager secrets update --log-format=plain --env=prod --path=/api MYSECRET=@/dev/stdin OTHER=x' \
+expect 'REAL secrets-manager secrets update --log-format=plain --env=prod --path=/api MYSECRET=@/dev/fd/10 OTHER=x' \
     secrets-manager --log-format plain secrets update MYSECRET --file - --env prod --path /api OTHER=x
-expect 'REAL secrets-manager secrets update --log-level=debug --tag=a --tag=b MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets update --log-level=debug --tag=a --tag=b MYSECRET=@/dev/fd/10' \
     -l debug sm secrets update --tag a MYSECRET --file - --tag b
-expect 'REAL secrets-manager secrets update --silent --telemetry=false MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets update --silent --telemetry=false MYSECRET=@/dev/fd/10' \
     sm secrets update --silent MYSECRET --telemetry=false --file -
 expect_error secrets-manager secrets update A B --file -
 
 # --- create: same translation as update ------------------------------------
-expect 'REAL secrets-manager secrets create MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets create MYSECRET=@/dev/fd/10' \
     secrets-manager secrets create MYSECRET --file -
 expect 'REAL secrets-manager secrets create --env=prod --tag=a MYSECRET=@./key.pem OTHER=x' \
     sm secrets create --file ./key.pem MYSECRET OTHER=x --env prod --tag a
@@ -63,9 +63,9 @@ expect 'REAL secrets-manager secrets create MYSECRET --file - --help' \
 expect_error secrets-manager secrets create A B --file -
 
 # --- --stdin shorthand -----------------------------------------------------
-expect 'REAL secrets-manager secrets update MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets update MYSECRET=@/dev/fd/10' \
     secrets-manager secrets update MYSECRET --stdin
-expect 'REAL secrets-manager secrets create --env=prod MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets create --env=prod MYSECRET=@/dev/fd/10' \
     sm secrets create --stdin --env prod MYSECRET
 expect 'REAL secrets-manager secrets create --file=/dev/stdin' \
     secrets-manager secrets create --stdin
@@ -75,9 +75,9 @@ expect_error secrets-manager secrets update MYSECRET --stdin --file ./x
 expect_error secrets-manager secrets update A B --stdin
 
 # --- set (upsert): same translation ----------------------------------------
-expect 'REAL secrets-manager secrets set MYSECRET=@/dev/stdin' \
+expect 'REAL secrets-manager secrets set MYSECRET=@/dev/fd/10' \
     sm secrets set MYSECRET --file -
-expect 'REAL secrets-manager secrets set --env=prod --type=personal MYSECRET=@/dev/stdin OTHER=x' \
+expect 'REAL secrets-manager secrets set --env=prod --type=personal MYSECRET=@/dev/fd/10 OTHER=x' \
     sm secrets set --stdin MYSECRET OTHER=x --env prod --type personal
 expect 'REAL secrets-manager secrets set --output=json MYSECRET=@./key.pem' \
     sm secrets set -o json MYSECRET --file ./key.pem
@@ -89,6 +89,58 @@ expect 'REAL sm secrets set MYSECRET --stdin --help' \
     sm secrets set MYSECRET --stdin --help
 expect_error secrets-manager secrets set A B --file -
 expect_error secrets-manager secrets set MYSECRET --stdin --file ./x
+
+# --- final newline of a value from stdin ------------------------------------
+# --keep-newline passes stdin on as is; files named by path always are.
+expect 'REAL secrets-manager secrets update MYSECRET=@/dev/stdin' \
+    sm secrets update MYSECRET --stdin --keep-newline
+expect 'REAL secrets-manager secrets create MYSECRET=@/dev/stdin' \
+    sm secrets create --keep-newline=true MYSECRET --file -
+expect 'REAL secrets-manager secrets set MYSECRET=@/dev/fd/10' \
+    sm secrets set MYSECRET --stdin --keep-newline=false
+expect 'REAL secrets-manager secrets update MYSECRET=@./key.pem' \
+    sm secrets update MYSECRET --file ./key.pem --keep-newline
+expect 'REAL secrets-manager secrets update --file=/dev/stdin' \
+    sm secrets update --stdin --keep-newline
+expect_error sm secrets update MYSECRET --stdin --keep-newline=maybe
+
+# expect_bytes "HEX BYTES" INPUT ARGS...
+#   Feeds INPUT (printf format) to the wrapper on stdin, runs it against the
+#   fake CLI, and compares the bytes it received for secret A, in hex.
+expect_bytes() {
+    local want=$1 input=$2 got
+    shift 2
+    # shellcheck disable=SC2059  # INPUT is a printf format, for \n, \0 etc.
+    got=$(printf "$input" |
+        INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical \
+            FAKE_HEX=1 "$wrapper" "$@" 2>&1 | sed -n 's/^A hex: *//p')
+    if [[ $got == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (bytes): printf %q | infisical %s\n  want: %s\n  got:  %s\n' \
+            "$input" "$*" "$want" "$got"
+    fi
+}
+
+for cmd in create update set; do
+    expect_bytes '61 62 63' 'abc\n' sm secrets "$cmd" A --stdin
+done
+expect_bytes '61 62 63' 'abc\n' sm secrets update A --file -
+expect_bytes '61 62 63' 'abc\n' sm secrets update A --file /dev/stdin
+expect_bytes '61 62 63' 'abc\r\n' sm secrets update A --stdin
+expect_bytes '61 62 63' 'abc' sm secrets update A --stdin
+expect_bytes '61 62 63 0a' 'abc\n\n' sm secrets update A --stdin
+expect_bytes '61 0a 62' 'a\nb\n' sm secrets update A --stdin
+expect_bytes '61 00 62' 'a\0b\n' sm secrets update A --stdin
+expect_bytes '' '\n' sm secrets update A --stdin
+expect_bytes '61 62 63 0a' 'abc\n' sm secrets update A --stdin --keep-newline
+expect_bytes '61 62 63 0d 0a' 'abc\r\n' sm secrets update A --file - --keep-newline
+expect_bytes '61 62 63' 'abc\n' sm secrets update A --stdin --keep-newline=false
+newline_file=$(mktemp)
+printf 'abc\n' >"$newline_file"
+expect_bytes '61 62 63 0a' '' sm secrets update A --file "$newline_file"
+rm -f -- "$newline_file"
 
 # --- update: --file keeps its meaning without a bare name ------------------
 expect 'REAL secrets-manager secrets update --file=.env' \
@@ -277,10 +329,13 @@ expect_complete '/backend/|/frontend/|:6' sm dynamic-secrets lease delete -yp ''
 expect_complete '/backend/|:6' sm dynamic-secrets lease delete -yp /b
 expect_complete 'dev|prod|:4' sm secrets export -e ''
 # Flag names: the CLI's, plus the wrapper's --stdin where it applies.
-expect_complete '--fake-flag|--stdin|:4' sm secrets update -
-expect_complete '--fake-flag|:4' sm secrets update --stdin X -
-expect_complete '--fake-flag|:4' sm secrets update --stdin=false X -
+expect_complete '--fake-flag|--stdin|--keep-newline|:4' sm secrets update -
+expect_complete '--fake-flag|--keep-newline|:4' sm secrets update --stdin X -
+expect_complete '--fake-flag|--keep-newline|:4' sm secrets update --stdin=false X -
+expect_complete '--fake-flag|--keep-newline|:4' sm secrets update X --file - -
 expect_complete '--fake-flag|:4' sm secrets update --file x.env -
+expect_complete '--fake-flag|--stdin|:4' sm secrets update X --keep-newline -
+expect_complete '--fake-flag|--keep-newline|:4' sm secrets update --k
 expect_complete '--fake-flag|:4' sm secrets update --f
 expect_complete '--fake-flag|:4' sm secrets get -
 # Everything else goes to the real CLI.
@@ -406,7 +461,7 @@ check_registry() (
         while IFS= read -r spec; do
             [[ -n $spec ]] || continue
             iw::split_spec "$spec"
-            [[ $IW_SPEC_LONG != stdin ]] || continue # the wrapper's own
+            [[ -z ${IW_WRAPPER_FLAGS[$IW_SPEC_LONG]-} ]] || continue
             if [[ -z ${IW_HELP_KIND[$IW_SPEC_LONG]-} ]]; then
                 problems+=("--$IW_SPEC_LONG is in the registry but not the CLI")
             fi

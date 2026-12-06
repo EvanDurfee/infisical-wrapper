@@ -7,6 +7,7 @@ that adds conveniences the CLI lacks, such as reading secret values from stdin.
 
 - bash 4.4+
 - GNU getopt (util-linux)
+- GNU sed (to strip the final newline from values read from stdin)
 - the real `infisical` CLI
 - jq (for tab completion)
 
@@ -34,13 +35,24 @@ With a single bare secret name (no `=`), `--file` gives that secret's value,
 and `-` means stdin. These run, respectively:
 
 ```sh
-infisical secrets-manager secrets update DB_PASSWORD=@/dev/stdin
+infisical secrets-manager secrets update DB_PASSWORD=@/dev/fd/N   # stdin, see below
 infisical secrets-manager secrets create TLS_KEY=@./key.pem
 ```
 
 `--stdin` is shorthand for `--file=/dev/stdin`, so
 `... update DB_PASSWORD --stdin` is the same as `... update DB_PASSWORD --file -`.
 A lone `--stdin` (no bare name) reads a .env or YAML file of secrets from stdin.
+
+A value read from stdin loses one final newline (`\n` or `\r\n`), the one
+`echo` or an editor adds, so `echo s3cret | infisical sm secrets update A
+--stdin` stores `s3cret`. Only that one newline goes: a value ending in two
+keeps one. Pass `--keep-newline` to store stdin exactly as given. The value
+streams through `sed` to the CLI on a pipe (`/dev/fd/N`); it isn't written
+to disk or held in a variable, so binary data passes through intact.
+
+A file named by path (`--file ./key.pem`) is always stored byte for byte,
+final newline included. To strip it from a file, read the file from stdin:
+`--stdin <note.txt`.
 
 ### Prompting for values
 

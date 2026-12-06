@@ -40,9 +40,9 @@ readonly IW_NAME=infisical
 declare -A IW_FLAGS=(
     ["."]="domain: log-destination: log-format: l|log-level: org: profile: silent telemetry h|help"
     ["secrets-manager secrets"]="env: t|tags:"
-    ["secrets-manager secrets create"]="file: o|output: path: projectId: show-values stdin tag: token: type:"
-    ["secrets-manager secrets update"]="file: o|output: path: projectId: show-values stdin tag: token: type:"
-    ["secrets-manager secrets set"]="file: o|output: path: projectId: show-values stdin tag: token: type:"
+    ["secrets-manager secrets create"]="file: keep-newline o|output: path: projectId: show-values stdin tag: token: type:"
+    ["secrets-manager secrets update"]="file: keep-newline o|output: path: projectId: show-values stdin tag: token: type:"
+    ["secrets-manager secrets set"]="file: keep-newline o|output: path: projectId: show-values stdin tag: token: type:"
     # The rest are only used by tab completion (see iw::complete).
     ["secrets-manager secrets get"]="expand include-imports o|output: path: plain projectId: recursive secret-overriding token:"
     ["secrets-manager secrets delete"]="o|output: path: projectId: token: type: y|yes"
@@ -65,6 +65,13 @@ declare -A IW_FLAGS=(
     ["secrets-manager dynamic-secrets lease delete"]="o|output: p|path: project-slug: projectId: token: y|yes"
     ["secrets-manager dynamic-secrets lease renew"]="o|output: p|path: project-slug: projectId: token: ttl:"
     ["secrets-manager run"]="c|command: e|env: expand include-imports path: project-config-dir: projectId: recursive secret-overriding t|tags: token: watch watch-interval:"
+)
+
+# Flags the wrapper adds (the real CLI doesn't have them), with the
+# descriptions tab completion shows for them.
+declare -A IW_WRAPPER_FLAGS=(
+    [stdin]="Read the value of the named secret (or a .env/YAML file) from stdin"
+    [keep-newline]="Keep the final newline of a value read from stdin"
 )
 
 declare -A IW_LOCAL_FLAGS=(
@@ -416,21 +423,20 @@ iw::run() {
 # reads NAME's value from stdin and a lone `--stdin` reads a .env/YAML file of
 # secrets from stdin.
 #
+# A value read from stdin loses one final newline (\n or \r\n), the one that
+# `echo value |` or an editor adds, unless --keep-newline (wrapper-only) is
+# given. A value read from a file named by path is passed on byte for byte.
+#
 # With bare names but no --file/--stdin, if stdin is a terminal the user is
 # prompted (without echo) for each name's value.
 iw::secret_value_from_file() {
     iw::parse "$IW_PATH" "$@" || iw::passthrough
     iw::opt_index help >/dev/null && iw::passthrough
 
-    local stdin_idx stdin=""
-    while stdin_idx=$(iw::opt_index stdin); do
-        case ${IW_OPT_VALUES[stdin_idx]} in
-            "" | true) stdin=1 ;;
-            false) stdin="" ;;
-            *) iw::die "invalid value for --stdin: ${IW_OPT_VALUES[stdin_idx]}" ;;
-        esac
-        iw::opt_remove "$stdin_idx"
-    done
+    iw::take_bool_opt stdin
+    local stdin=$IW_BOOL
+    iw::take_bool_opt keep-newline
+    local keep_newline=$IW_BOOL
     if [[ -n $stdin ]]; then
         if iw::opt_index file >/dev/null; then
             iw::die "--stdin and --file cannot be used together"
@@ -467,10 +473,48 @@ iw::secret_value_from_file() {
         src=/dev/stdin
     fi
     [[ -n $src ]] || iw::die "--file needs a path (use - for stdin)"
+    if [[ $src == /dev/stdin && -z $keep_newline ]]; then
+        iw::stdin_without_final_newline
+        src=/dev/fd/$IW_VALUE_FD
+    fi
 
     IW_ARGS[bare[0]]="${IW_ARGS[bare[0]]}=@$src"
     iw::opt_remove "$file_idx"
     iw::run
+}
+
+# iw::take_bool_opt NAME
+#
+# Remove every --NAME[=true|false] from the parsed options, and set IW_BOOL to
+# 1 if the last one is true, else "".
+iw::take_bool_opt() {
+    local name=$1 idx
+    IW_BOOL=""
+    while idx=$(iw::opt_index "$name"); do
+        case ${IW_OPT_VALUES[idx]} in
+            "" | true) IW_BOOL=1 ;;
+            false) IW_BOOL="" ;;
+            *) iw::die "invalid value for --$name: ${IW_OPT_VALUES[idx]}" ;;
+        esac
+        iw::opt_remove "$idx"
+    done
+}
+
+# Open a file descriptor (IW_VALUE_FD) that yields stdin without its final
+# newline (\n or \r\n). The data streams through GNU sed straight to the real
+# CLI: it is never held in a variable (so NUL bytes survive) or written
+# anywhere. One quirk of -z: a newline just before a final NUL byte also
+# counts as final and is removed. Only binary data can end that way.
+#
+# In dry-run mode sed reads /dev/null, so nothing is left reading the terminal
+# after the wrapper exits.
+iw::stdin_without_final_newline() {
+    local input=/dev/stdin script='$ s/\r\?\n$//'
+    # Without GNU sed the CLI would get an empty value: refuse instead.
+    [[ $(printf 'a\r\n' | sed -z "$script" 2>/dev/null) == a ]] ||
+        iw::die "GNU sed is needed to strip the final newline from stdin (or pass --keep-newline)"
+    [[ -z ${INFISICAL_WRAPPER_DRY_RUN:-} ]] || input=/dev/null
+    exec {IW_VALUE_FD}< <(sed -z "$script" <"$input")
 }
 
 # iw::prompt_secret NAME
@@ -779,25 +823,39 @@ iw::complete_emit() {
     printf ':%d\n' "$directive"
 }
 
-# Pass a flag-name completion through, adding the wrapper's own --stdin flag
-# where it applies: not when it is already given (cobra likewise leaves out
-# flags already set), nor alongside --file, which it can't be combined with.
+# Pass a flag-name completion through, adding the wrapper's own flags where
+# they apply. Like cobra, leave out flags already given; also leave out
+# --stdin alongside --file (they can't be combined), and --keep-newline when
+# --file names a file rather than stdin (it only affects stdin).
 iw::complete_flag_names() {
     local path=$1 cur=$2 nodesc=$3
     case $path in
         "secrets-manager secrets "@(create|update|set)) ;;
         *) iw::passthrough ;;
     esac
-    [[ -z ${IW_CTX_SEEN[stdin]-}${IW_CTX_SEEN[file]-} ]] || iw::passthrough
-    local real out
+    local -a extras=()
+    local flag file=${IW_CTX_OPTS[file]-}
+    for flag in stdin keep-newline; do
+        [[ -z ${IW_CTX_SEEN[$flag]-} ]] || continue
+        [[ $flag != stdin || -z ${IW_CTX_SEEN[file]-} ]] || continue
+        [[ $flag != keep-newline || -z ${IW_CTX_SEEN[file]-} ||
+            $file == @(-|/dev/stdin) ]] || continue
+        [[ --$flag == "$cur"* ]] || continue
+        if [[ -n $nodesc ]]; then
+            extras+=("--$flag")
+        else
+            extras+=("--$flag"$'\t'"${IW_WRAPPER_FLAGS[$flag]}")
+        fi
+    done
+    ((${#extras[@]})) || iw::passthrough
+
+    local real out line
     real=$(iw::real_bin)
     out=$("$real" "${IW_ORIG_ARGS[@]}" </dev/null 2>/dev/null) || iw::passthrough
-    local line extra='--stdin'
-    [[ -n $nodesc ]] || extra+=$'\tRead the value of the named secret (or a .env/YAML file) from stdin'
     while IFS= read -r line; do
-        if [[ $line == :* && $extra == "$cur"* ]]; then
-            printf '%s\n' "$extra"
-            extra=""
+        if [[ $line == :* ]]; then
+            printf '%s\n' "${extras[@]}"
+            extras=()
         fi
         printf '%s\n' "$line"
     done <<<"$out"

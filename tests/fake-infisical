@@ -5,6 +5,8 @@
 # If FAKE_SECRET_FILE is set, it holds a secret the test fed in. Instead of
 # printing values, report whether each value matches the secret, and how many
 # running processes have the secret in their command line or environment.
+#
+# If FAKE_HEX is set, print each value's exact bytes in hex instead.
 printf 'ARGS:'
 printf ' %s' "$@"
 printf '\n'
@@ -16,6 +18,11 @@ fi
 
 for a; do
     [[ $a == *=@* ]] || continue
+    if [[ -n ${FAKE_HEX:-} ]]; then
+        printf '%s hex: %s\n' "${a%%=*}" \
+            "$(od -An -v -tx1 <"${a#*=@}" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
+        continue
+    fi
     value=$(<"${a#*=@}")
     if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
         if [[ $value == "$secret" ]]; then
