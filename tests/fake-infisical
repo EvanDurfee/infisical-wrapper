@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Stand-in for the real CLI: prints its arguments, and the contents of any
+# NAME=@PATH value so tests can see what the wrapper passed along.
+#
+# If FAKE_SECRET_FILE is set, it holds a secret the test fed in. Instead of
+# printing values, report whether each value matches the secret, and how many
+# running processes have the secret in their command line or environment.
+printf 'ARGS:'
+printf ' %s' "$@"
+printf '\n'
+
+secret=""
+if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
+    secret=$(<"$FAKE_SECRET_FILE")
+fi
+
+for a; do
+    [[ $a == *=@* ]] || continue
+    value=$(<"${a#*=@}")
+    if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
+        if [[ $value == "$secret" ]]; then
+            printf '%s matches secret: yes\n' "${a%%=*}"
+        else
+            printf '%s matches secret: no\n' "${a%%=*}"
+        fi
+    else
+        printf '%s -> [%s]\n' "${a%%=*}" "$value"
+    fi
+done
+
+if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
+    # The pattern comes from a file so grep's own arguments don't contain it.
+    printf 'SECRET_IN_CMDLINE: %d\n' \
+        "$(grep -laFf "$FAKE_SECRET_FILE" /proc/[0-9]*/cmdline 2>/dev/null | wc -l)"
+    printf 'SECRET_IN_ENVIRON: %d\n' \
+        "$(grep -laFf "$FAKE_SECRET_FILE" /proc/[0-9]*/environ 2>/dev/null | wc -l)"
+fi

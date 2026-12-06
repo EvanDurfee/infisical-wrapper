@@ -1,0 +1,456 @@
+#!/usr/bin/env bash
+#
+# infisical - wrapper around the Infisical CLI.
+#
+# Put this script's directory ahead of the real `infisical` on PATH. Commands
+# with a registered handler are parsed (with GNU getopt), rewritten, and then
+# passed to the real CLI; everything else is passed through untouched.
+#
+# Environment:
+#   INFISICAL_REAL_BIN        Path to the real CLI (default: next `infisical`
+#                             on PATH that is not this script).
+#   INFISICAL_WRAPPER_DRY_RUN When non-empty, print the command that would be
+#                             run (shell-quoted) instead of running it.
+
+set -euo pipefail
+
+readonly IW_NAME=infisical
+
+# ---------------------------------------------------------------------------
+# Command and flag registry
+# ---------------------------------------------------------------------------
+#
+# Command paths are canonical subcommand names joined by single spaces. Flags
+# of the root command are stored under the key "." (bash associative arrays
+# cannot have an empty key).
+#
+# IW_FLAGS[path] lists the flags a command defines, including persistent flags
+# that its subcommands inherit (cobra makes no distinction we need to care
+# about here, so all flags of every ancestor are inherited). Each entry is:
+#
+#   [s|]long[:]
+#
+# where `s` is an optional single-character short name and a trailing `:`
+# means the flag takes a value. Flags without `:` are booleans; they also
+# accept an optional `=value` (e.g. --telemetry=false), as cobra does.
+
+declare -A IW_FLAGS=(
+    ["."]="domain: log-destination: log-format: l|log-level: org: profile: silent telemetry h|help v|version"
+    ["secrets-manager secrets"]="env: t|tags: projectId: token: path: o|output:"
+    ["secrets-manager secrets create"]="file: stdin show-values tag: type:"
+    ["secrets-manager secrets update"]="file: stdin show-values tag: type:"
+    ["secrets-manager secrets set"]="file: stdin show-values tag: type:"
+)
+
+# Known subcommands, used to find where the command path ends. Only nodes on
+# the way to a handler need to be listed.
+declare -A IW_COMMANDS=(
+    ["secrets-manager"]=1
+    ["secrets-manager secrets"]=1
+    ["secrets-manager secrets create"]=1
+    ["secrets-manager secrets update"]=1
+    ["secrets-manager secrets set"]=1  # upsert; hidden from the CLI's help
+)
+
+# Aliases, keyed by "<parent path> <alias>" (no leading space at the root).
+declare -A IW_ALIASES=(
+    ["sm"]="secrets-manager"
+)
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+iw::die() {
+    printf '%s: %s\n' "$IW_NAME" "$*" >&2
+    exit 1
+}
+
+# Print the path of the real infisical binary.
+iw::real_bin() {
+    if [[ -n ${INFISICAL_REAL_BIN:-} ]]; then
+        printf '%s\n' "$INFISICAL_REAL_BIN"
+        return
+    fi
+    local self candidate
+    self=$(realpath -- "${BASH_SOURCE[0]}")
+    while IFS= read -r candidate; do
+        if [[ $(realpath -- "$candidate") == "$self" ]]; then
+            continue
+        fi
+        printf '%s\n' "$candidate"
+        return
+    done < <(type -ap "$IW_NAME")
+    iw::die "could not find the real infisical CLI on PATH (set INFISICAL_REAL_BIN)"
+}
+
+# Run the real CLI with the given arguments (or print them in dry-run mode).
+iw::exec() {
+    local real
+    real=$(iw::real_bin)
+    if [[ -n ${INFISICAL_WRAPPER_DRY_RUN:-} ]]; then
+        local word line
+        printf -v line '%q' "$real"
+        for word in "$@"; do
+            printf -v line '%s %q' "$line" "$word"
+        done
+        printf '%s\n' "$line"
+        exit 0
+    fi
+    exec "$real" "$@"
+}
+
+# Run the real CLI with the arguments exactly as the user gave them.
+iw::passthrough() {
+    iw::exec "${IW_ORIG_ARGS[@]}"
+}
+
+# Split a flag spec into IW_SPEC_LONG, IW_SPEC_SHORT ("" if none) and
+# IW_SPEC_KIND ("value" or "bool").
+iw::split_spec() {
+    local spec=$1
+    IW_SPEC_KIND=bool
+    if [[ $spec == *: ]]; then
+        IW_SPEC_KIND=value
+        spec=${spec%:}
+    fi
+    IW_SPEC_SHORT=""
+    if [[ $spec == ?\|* ]]; then
+        IW_SPEC_SHORT=${spec%%|*}
+        spec=${spec#*|}
+    fi
+    IW_SPEC_LONG=$spec
+}
+
+# Print the flag specs that apply to a command path (its own plus inherited).
+# Specs are deliberately word-split (they contain no glob characters).
+# shellcheck disable=SC2086
+iw::flags_for() {
+    local path=$1 prefix="" word
+    local -a words
+    printf '%s\n' ${IW_FLAGS[.]-}
+    read -ra words <<<"$path"
+    for word in "${words[@]}"; do
+        prefix=${prefix:+$prefix }$word
+        printf '%s\n' ${IW_FLAGS[$prefix]-}
+    done
+}
+
+# ---------------------------------------------------------------------------
+# Command resolution
+# ---------------------------------------------------------------------------
+#
+# Sets:
+#   IW_PATH      canonical command path, e.g. "secrets-manager secrets update"
+#   IW_REST      the arguments with the command words removed
+iw::resolve() {
+    IW_PATH=""
+    IW_REST=()
+    local -A value_long=() value_short=()
+    local arg next canon
+
+    # Record which flags (known so far) consume the following argument.
+    iw::_learn_flags() {
+        local spec
+        for spec in ${IW_FLAGS[$1]-}; do
+            iw::split_spec "$spec"
+            if [[ $IW_SPEC_KIND == value ]]; then
+                value_long[$IW_SPEC_LONG]=1
+                if [[ -n $IW_SPEC_SHORT ]]; then
+                    value_short[$IW_SPEC_SHORT]=1
+                fi
+            fi
+        done
+    }
+    iw::_learn_flags .
+
+    while (($#)); do
+        arg=$1
+        shift
+        case $arg in
+            --)
+                IW_REST+=("$arg" "$@")
+                return
+                ;;
+            --*=*)
+                IW_REST+=("$arg")
+                ;;
+            --*)
+                IW_REST+=("$arg")
+                if [[ -n ${value_long[${arg#--}]-} ]] && (($#)); then
+                    IW_REST+=("$1")
+                    shift
+                fi
+                ;;
+            -?)
+                IW_REST+=("$arg")
+                if [[ -n ${value_short[${arg#-}]-} ]] && (($#)); then
+                    IW_REST+=("$1")
+                    shift
+                fi
+                ;;
+            -*)
+                IW_REST+=("$arg")
+                ;;
+            *)
+                canon=${IW_ALIASES[${IW_PATH:+$IW_PATH }$arg]-$arg}
+                next=${IW_PATH:+$IW_PATH }$canon
+                if [[ -n ${IW_COMMANDS[$next]-} ]]; then
+                    IW_PATH=$next
+                    iw::_learn_flags "$IW_PATH"
+                else
+                    # First non-command word: everything from here is args.
+                    IW_REST+=("$arg" "$@")
+                    return
+                fi
+                ;;
+        esac
+    done
+}
+
+iw::handler_name() {
+    local path=$1
+    printf 'iw_cmd__%s\n' "${path// /__}"
+}
+
+# ---------------------------------------------------------------------------
+# Option parsing
+# ---------------------------------------------------------------------------
+#
+# iw::parse PATH ARGS...
+#
+# Parses ARGS with GNU getopt against the flags that apply to PATH. Returns
+# non-zero (without printing) if getopt rejects the arguments, so callers can
+# fall back to passing through and let the real CLI report the error.
+#
+# Sets:
+#   IW_OPT_NAMES   long names of the options, in order given
+#   IW_OPT_VALUES  their values ("" for booleans given without a value)
+#   IW_OPT_KINDS   "value" or "bool"
+#   IW_ARGS        positional arguments
+iw::parse() {
+    local path=$1
+    shift
+
+    IW_OPT_NAMES=()
+    IW_OPT_VALUES=()
+    IW_OPT_KINDS=()
+    IW_ARGS=()
+
+    local -A short_to_long=() kind_of=()
+    local shortopts="" longopts="" spec suffix
+    while IFS= read -r spec; do
+        [[ -n $spec ]] || continue
+        iw::split_spec "$spec"
+        kind_of[$IW_SPEC_LONG]=$IW_SPEC_KIND
+        # Booleans take an optional argument so --flag=false works.
+        suffix='::'
+        [[ $IW_SPEC_KIND == bool ]] || suffix=':'
+        longopts+=${longopts:+,}$IW_SPEC_LONG$suffix
+        if [[ -n $IW_SPEC_SHORT ]]; then
+            short_to_long[$IW_SPEC_SHORT]=$IW_SPEC_LONG
+            if [[ $IW_SPEC_KIND == value ]]; then
+                shortopts+=$IW_SPEC_SHORT:
+            else
+                shortopts+=$IW_SPEC_SHORT
+            fi
+        fi
+    done < <(iw::flags_for "$path")
+
+    local parsed
+    parsed=$(getopt -q -n "$IW_NAME" -o "$shortopts" -l "$longopts" -- "$@") || return 1
+    eval "set -- $parsed"
+
+    local opt name
+    while (($#)); do
+        opt=$1
+        shift
+        if [[ $opt == -- ]]; then
+            IW_ARGS=("$@")
+            break
+        fi
+        if [[ $opt == --* ]]; then
+            name=${opt#--}
+        else
+            name=${short_to_long[${opt#-}]}
+        fi
+        IW_OPT_NAMES+=("$name")
+        IW_OPT_KINDS+=("${kind_of[$name]}")
+        if [[ ${kind_of[$name]} == value ]]; then
+            IW_OPT_VALUES+=("$1")
+            shift
+        elif [[ $opt == --* ]]; then
+            # Optional argument: getopt always emits one, possibly empty.
+            IW_OPT_VALUES+=("$1")
+            shift
+        else
+            IW_OPT_VALUES+=("")
+        fi
+    done
+}
+
+# Index of the first option named NAME in IW_OPT_NAMES, or return 1.
+iw::opt_index() {
+    local i
+    for i in "${!IW_OPT_NAMES[@]}"; do
+        if [[ ${IW_OPT_NAMES[i]} == "$1" ]]; then
+            printf '%s\n' "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Remove the option at index I.
+iw::opt_remove() {
+    unset 'IW_OPT_NAMES[$1]' 'IW_OPT_VALUES[$1]' 'IW_OPT_KINDS[$1]'
+    IW_OPT_NAMES=("${IW_OPT_NAMES[@]}")
+    IW_OPT_VALUES=("${IW_OPT_VALUES[@]}")
+    IW_OPT_KINDS=("${IW_OPT_KINDS[@]}")
+}
+
+# Rebuild a command line from IW_PATH, the parsed options and IW_ARGS, and
+# run the real CLI with it.
+iw::run() {
+    local -a out words
+    read -ra words <<<"$IW_PATH"
+    out=("${words[@]}")
+
+    local i
+    for i in "${!IW_OPT_NAMES[@]}"; do
+        if [[ ${IW_OPT_KINDS[i]} == value || -n ${IW_OPT_VALUES[i]} ]]; then
+            out+=("--${IW_OPT_NAMES[i]}=${IW_OPT_VALUES[i]}")
+        else
+            out+=("--${IW_OPT_NAMES[i]}")
+        fi
+    done
+
+    local a
+    for a in "${IW_ARGS[@]}"; do
+        if [[ $a == -* ]]; then
+            out+=(--)
+            break
+        fi
+    done
+    out+=("${IW_ARGS[@]}")
+
+    iw::exec "${out[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# Handlers
+# ---------------------------------------------------------------------------
+#
+# A handler is a function named iw_cmd__<path words joined by __>. It receives
+# the arguments with the command words removed, and must end by calling
+# iw::run, iw::exec or iw::passthrough.
+
+# secrets-manager secrets {create,update,set} NAME --file PATH
+#   -> secrets-manager secrets {create,update,set} NAME=@PATH
+#
+# With a bare secret name (no `=`), --file supplies that secret's value rather
+# than a .env/YAML file of secrets. `--file -` reads the value from stdin.
+# Without a bare name, --file keeps its usual meaning.
+#
+# --stdin (wrapper-only) is shorthand for --file=/dev/stdin, so `NAME --stdin`
+# reads NAME's value from stdin and a lone `--stdin` reads a .env/YAML file of
+# secrets from stdin.
+#
+# With bare names but no --file/--stdin, if stdin is a terminal the user is
+# prompted (without echo) for each name's value.
+iw::secret_value_from_file() {
+    iw::parse "$IW_PATH" "$@" || iw::passthrough
+    iw::opt_index help >/dev/null && iw::passthrough
+
+    local stdin_idx stdin=""
+    while stdin_idx=$(iw::opt_index stdin); do
+        case ${IW_OPT_VALUES[stdin_idx]} in
+            "" | true) stdin=1 ;;
+            false) stdin="" ;;
+            *) iw::die "invalid value for --stdin: ${IW_OPT_VALUES[stdin_idx]}" ;;
+        esac
+        iw::opt_remove "$stdin_idx"
+    done
+    if [[ -n $stdin ]]; then
+        if iw::opt_index file >/dev/null; then
+            iw::die "--stdin and --file cannot be used together"
+        fi
+        IW_OPT_NAMES+=(file)
+        IW_OPT_VALUES+=(/dev/stdin)
+        IW_OPT_KINDS+=(value)
+    fi
+
+    local -a bare=()
+    local i
+    for i in "${!IW_ARGS[@]}"; do
+        [[ ${IW_ARGS[i]} == *=* ]] || bare+=("$i")
+    done
+
+    local file_idx
+    if ! file_idx=$(iw::opt_index file); then
+        # No value source given: prompt for each bare name if interactive.
+        if ((${#bare[@]} > 0)) && [[ -t 0 ]]; then
+            for i in "${bare[@]}"; do
+                iw::prompt_secret "${IW_ARGS[i]}"
+                IW_ARGS[i]="${IW_ARGS[i]}=@/dev/fd/$IW_SECRET_FD"
+            done
+        fi
+        iw::run
+    fi
+
+    ((${#bare[@]} > 0)) || iw::run
+    ((${#bare[@]} == 1)) ||
+        iw::die "--file with a secret name takes exactly one name (got ${#bare[@]})"
+
+    local src=${IW_OPT_VALUES[file_idx]}
+    if [[ $src == - ]]; then
+        src=/dev/stdin
+    fi
+    [[ -n $src ]] || iw::die "--file needs a path (use - for stdin)"
+
+    IW_ARGS[bare[0]]="${IW_ARGS[bare[0]]}=@$src"
+    iw::opt_remove "$file_idx"
+    iw::run
+}
+
+# iw::prompt_secret NAME
+#
+# Read NAME's value from the terminal without echoing it, and open a file
+# descriptor (IW_SECRET_FD) that yields the value. The real CLI reads it via
+# NAME=@/dev/fd/N, so the value never appears in any process's arguments, and
+# the CLI's own stdin is left untouched.
+iw::prompt_secret() {
+    local name=$1 value
+    IFS= read -rs -p "Value for $name: " value ||
+        iw::die "no value entered for $name"
+    printf '\n' >&2
+    [[ -n $value ]] || iw::die "no value entered for $name"
+    exec {IW_SECRET_FD}< <(printf '%s' "$value")
+}
+
+iw_cmd__secrets-manager__secrets__create() { iw::secret_value_from_file "$@"; }
+iw_cmd__secrets-manager__secrets__update() { iw::secret_value_from_file "$@"; }
+iw_cmd__secrets-manager__secrets__set() { iw::secret_value_from_file "$@"; }
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+iw::main() {
+    local rc=0
+    getopt -T >/dev/null 2>&1 || rc=$?
+    ((rc == 4)) || iw::die "GNU getopt (util-linux) is required"
+
+    IW_ORIG_ARGS=("$@")
+    iw::resolve "$@"
+
+    local handler
+    handler=$(iw::handler_name "$IW_PATH")
+    if [[ -n $IW_PATH ]] && declare -F "$handler" >/dev/null; then
+        "$handler" "${IW_REST[@]}"
+        iw::die "internal error: handler $handler returned"
+    fi
+    iw::passthrough
+}
+
+iw::main "$@"
