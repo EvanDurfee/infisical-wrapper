@@ -116,3 +116,8 @@ of running it.
 ```sh
 tests/run.sh
 ```
+
+If the real `infisical` CLI is installed, the tests also check every
+registered command's flags (`IW_FLAGS`, `IW_LOCAL_FLAGS`) against its
+`--help`, so run them after upgrading the CLI. Set `INFISICAL_TEST_REAL_BIN`
+to test against a particular binary; without one the check is skipped.

@@ -34,6 +34,25 @@ case "$*" in
     __complete*)
         printf -- '--fake-flag\tfrom the real CLI\n:4\n'
         ;;
+    *" --help "* | *" --help")
+        # Flags the wrapper's registry doesn't have, as a newer CLI might add.
+        cat <<'EOF'
+Usage:
+  infisical [command]
+
+Examples:
+  --not-a-flag string   (examples aren't flags)
+
+Flags:
+      --fake-bool            an unregistered boolean flag
+  -z, --fake-short string    an unregistered flag with a short name
+      --fake-value string    an unregistered flag that takes a value
+  -h, --help                 help for this command
+
+Global Flags:
+      --fake-global stringArray   an unregistered global flag
+EOF
+        ;;
     "secrets-manager secrets get"*)
         # shellcheck disable=SC2016  # literal $ and backticks are the point
         names=(DB_PASSWORD API_KEY "${env^^}_ONLY" "BAD NAME" $'BAD\tTAB' \

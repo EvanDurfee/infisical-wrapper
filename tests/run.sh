@@ -258,8 +258,29 @@ expect_complete 'csv|:4' sm secrets export --format c
 expect_complete 'work|personal|:4' --profile ''
 expect_complete 'debug|:4' sm secrets get -l d
 expect_complete 'plain|:4' --log-format p
+# Flags the registry lacks are looked up in the CLI's --help, so their values
+# aren't taken for positional arguments (or bare booleans for flags with one).
+expect_complete 'backend|frontend|:4' sm folders delete --fake-value x ''
+expect_complete 'backend|frontend|:4' sm folders delete --fake-global x ''
+expect_complete 'dev|prod|:4' sm environments get -z x ''
+expect_complete 'backend|frontend|:4' sm folders delete --fake-bool ''
+expect_complete ':4' sm folders delete --fake-bool backend ''
+# A flag nobody knows makes the argument number unknowable: the CLI answers.
+expect_complete '--fake-flag|:4' sm folders delete --bogus x ''
+expect_complete '--fake-flag|:4' sm folders delete --not-a-flag x ''
+expect_complete '--fake-flag|:4' sm projects get -q x ''
+# ... unless the completion doesn't depend on it (or the flag had =VALUE).
+expect_complete 'API_KEY|DB_PASSWORD|DEV_ONLY|:4' sm secrets update --bogus X ''
+expect_complete 'backend|frontend|:4' sm folders delete --bogus=x ''
+# Combined short flags.
+expect_complete '/backend/|/frontend/|:6' sm dynamic-secrets lease delete -yp ''
+expect_complete '/backend/|:6' sm dynamic-secrets lease delete -yp /b
+expect_complete 'dev|prod|:4' sm secrets export -e ''
 # Flag names: the CLI's, plus the wrapper's --stdin where it applies.
 expect_complete '--fake-flag|--stdin|:4' sm secrets update -
+expect_complete '--fake-flag|:4' sm secrets update --stdin X -
+expect_complete '--fake-flag|:4' sm secrets update --stdin=false X -
+expect_complete '--fake-flag|:4' sm secrets update --file x.env -
 expect_complete '--fake-flag|:4' sm secrets update --f
 expect_complete '--fake-flag|:4' sm secrets get -
 # Everything else goes to the real CLI.
@@ -301,6 +322,123 @@ if ! grep -qF -- "$(<"$comp_secret")" <<<"$got" &&
 else
     fail=$((fail + 1))
     printf 'FAIL (complete, context/leak):\noutput:\n%s\nlog:\n%s\n' "$got" "$log"
+fi
+
+# A value given in a combined short flag (-eVALUE, -e=VALUE) reaches lookups.
+for flag in -eprod -e=prod; do
+    : >"$comp_log"
+    INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+        FAKE_LOG=$comp_log "$wrapper" __complete sm secrets export "$flag" \
+        --path '' >/dev/null 2>&1
+    if grep -qF -- '--env=prod' "$comp_log"; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (complete, %s): log:\n%s\n' "$flag" "$(<"$comp_log")"
+    fi
+done
+
+# --- the registry against the real CLI --------------------------------------
+# Every registered command's flags must match the real CLI's --help: the same
+# long and short names, each taking a value or not, and each inherited or not.
+# A mismatch means the CLI changed (or the registry is wrong), which can make
+# the wrapper misparse command lines. Skipped if the real CLI isn't installed;
+# set INFISICAL_TEST_REAL_BIN to pick one.
+
+# Print the path of the real CLI: INFISICAL_TEST_REAL_BIN, or the first
+# `infisical` on PATH that isn't this wrapper.
+find_real_cli() {
+    local self candidate
+    if [[ -n ${INFISICAL_TEST_REAL_BIN-} ]]; then
+        printf '%s\n' "$INFISICAL_TEST_REAL_BIN"
+        return
+    fi
+    self=$(realpath -- "$wrapper")
+    while IFS= read -r candidate; do
+        if [[ $(realpath -- "$candidate") != "$self" ]]; then
+            printf '%s\n' "$candidate"
+            return
+        fi
+    done < <(type -ap infisical)
+    return 1
+}
+
+# check_registry REAL_CLI
+#   Prints "ok<TAB>PATH" for each command that matches, "fail<TAB>PATH: WHAT"
+#   for each mismatch, then "done<TAB>N" once all N commands are checked.
+# The IW_* variables it sets are read by the sourced wrapper's functions.
+# shellcheck disable=SC2034
+check_registry() (
+    # shellcheck source=/dev/null
+    source "$wrapper"
+    set +e
+    export INFISICAL_REAL_BIN=$1
+    IW_CTX_ARGS=()
+    IW_CTX_TOKEN=""
+    local path name long spec s n=0
+    local -a problems
+    local -A cli_short
+    for path in "" "${!IW_COMMANDS[@]}"; do
+        name=${path:-(root)}
+        problems=()
+        IW_HELP_LOADED=""
+        IW_HELP_KIND=()
+        IW_HELP_SHORT=()
+        iw::load_help_flags "$path"
+        if ((${#IW_HELP_KIND[@]} == 0)); then
+            problems+=("no flags in its --help (is it still a command?)")
+        fi
+        cli_short=()
+        for s in "${!IW_HELP_SHORT[@]}"; do
+            cli_short[${IW_HELP_SHORT[$s]}]=$s
+        done
+        # Each flag the CLI lists, as the registry has it.
+        for long in "${!IW_HELP_KIND[@]}"; do
+            if ! iw::flag_lookup_registry "$path" "--$long"; then
+                problems+=("--$long (${IW_HELP_KIND[$long]}) is missing from the registry")
+            elif [[ $IW_FLAG_KIND != "${IW_HELP_KIND[$long]}" ]]; then
+                problems+=("--$long is $IW_FLAG_KIND in the registry, ${IW_HELP_KIND[$long]} in the CLI")
+            elif [[ $IW_FLAG_SHORT != "${cli_short[$long]-}" ]]; then
+                problems+=("--$long has short name '${IW_FLAG_SHORT}' in the registry, '${cli_short[$long]-}' in the CLI")
+            fi
+        done
+        # Each flag the registry gives the command, in the CLI's list.
+        while IFS= read -r spec; do
+            [[ -n $spec ]] || continue
+            iw::split_spec "$spec"
+            [[ $IW_SPEC_LONG != stdin ]] || continue # the wrapper's own
+            if [[ -z ${IW_HELP_KIND[$IW_SPEC_LONG]-} ]]; then
+                problems+=("--$IW_SPEC_LONG is in the registry but not the CLI")
+            fi
+        done < <(iw::flags_for "$path")
+
+        for s in "${problems[@]}"; do
+            printf 'fail\t%s: %s\n' "$name" "$s"
+        done
+        ((${#problems[@]})) || printf 'ok\t%s\n' "$name"
+        n=$((n + 1))
+    done
+    printf 'done\t%d\n' "$n"
+)
+
+if real_cli=$(find_real_cli); then
+    registry_done=""
+    while IFS=$'\t' read -r status what; do
+        case $status in
+            ok) pass=$((pass + 1)) ;;
+            done) registry_done=$what ;;
+            *)
+                fail=$((fail + 1))
+                printf 'FAIL (registry vs %s): %s\n' "$real_cli" "$what"
+                ;;
+        esac
+    done < <(check_registry "$real_cli" 2>&1)
+    if [[ -z $registry_done ]]; then
+        fail=$((fail + 1))
+        printf 'FAIL (registry vs %s): the check did not finish\n' "$real_cli"
+    fi
+else
+    printf 'skipped: registry vs the real CLI (no infisical on PATH; set INFISICAL_TEST_REAL_BIN)\n'
 fi
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
