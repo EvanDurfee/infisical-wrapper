@@ -11,6 +11,9 @@
   final newline, so `echo value | infisical sm secrets update NAME --stdin`
   stores `value`. The new `--keep-newline` flag keeps it. Files named by path
   are stored unchanged.
+- `--help` for `secrets-manager secrets create`, `update` and `set` adds a
+  "Wrapper Flags" section describing `--stdin`, `--keep-newline`, `--file`
+  with a secret name, and prompting.
 
 ### Fixed
 

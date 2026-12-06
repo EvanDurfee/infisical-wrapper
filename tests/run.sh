@@ -206,6 +206,51 @@ expect 'REAL --version' \
     --version
 expect 'REAL'
 
+# --- --help shows the wrapper's flags too -------------------------------------
+# expect_help HELP_FILE ARGS...
+#   Runs ARGS (which ask for help) against a fake CLI whose help is HELP_FILE.
+#   The output must be that help with a "Wrapper Flags" section listing each
+#   wrapper flag added before "Global Flags:", or at the end without one: so
+#   cutting from the section's heading up to there gives back HELP_FILE.
+#   The fake CLI also fails if it is passed the wrapper's flags.
+expect_help() {
+    local help_file=$1 got rc=0 flag ok=1
+    shift
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical \
+        FAKE_HELP_FILE=$help_file "$wrapper" "$@" 2>&1) || rc=$?
+    ((rc == 0)) || ok=""
+    [[ $(awk '/^Wrapper Flags/ { skip = 1 } /^Global Flags:/ { skip = 0 } !skip' <<<"$got") == \
+        "$(<"$help_file")" ]] || ok=""
+    for flag in stdin keep-newline; do
+        grep -qE -- "^      --$flag +[A-Z]" <<<"$got" || ok=""
+    done
+    if [[ -n $ok ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (help): infisical %s\n  got (exit %d):\n%s\n' "$*" "$rc" "$got"
+    fi
+}
+
+help_file=$here/fake-help.txt
+expect_help "$help_file" sm secrets update A --stdin --help
+expect_help "$help_file" sm secrets set -h --keep-newline=false
+expect_help "$help_file" secrets-manager secrets create --help --file -
+no_global_help=$(mktemp)
+sed '/^Global Flags:/,$d' "$help_file" >"$no_global_help"
+expect_help "$no_global_help" sm secrets update --help
+rm -f -- "$no_global_help"
+# If the CLI's help fails, its output and exit status are passed on as is.
+rc=0
+got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical \
+    FAKE_HELP_STATUS=3 "$wrapper" sm secrets update A --stdin --help 2>&1) || rc=$?
+if ((rc == 3)) && [[ $got == "$(<"$help_file")" ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (help, CLI fails): want exit 3 and its help unchanged\n  got (exit %d):\n%s\n' "$rc" "$got"
+fi
+
 # --- flags the registry lacks (a newer CLI's) --------------------------------
 # The wrapper learns them from the CLI's --help (fake-help.txt), so --stdin
 # still works alongside them.

@@ -8,17 +8,18 @@
 #
 # If FAKE_HEX is set, print each value's exact bytes in hex instead.
 #
-# Answers --help with fake-help.txt, which lists flags the wrapper's registry
-# lacks, as a newer CLI's help might.
+# Answers --help (or -h) with fake-help.txt, which lists flags the wrapper's
+# registry lacks, as a newer CLI's help might; or with FAKE_HELP_FILE, then
+# exiting with FAKE_HELP_STATUS (default 0).
 
 # Reject the wrapper's own flags as the real CLI does (see fake-reject-flags).
 # shellcheck source=tests/fake-reject-flags
 source "$(dirname -- "${BASH_SOURCE[0]}")/fake-reject-flags"
 
 case " $* " in
-    *" --help "*)
-        cat "$(dirname -- "${BASH_SOURCE[0]}")/fake-help.txt"
-        exit 0
+    *" --help "* | *" -h "*)
+        cat -- "${FAKE_HELP_FILE:-$(dirname -- "${BASH_SOURCE[0]}")/fake-help.txt}"
+        exit "${FAKE_HELP_STATUS:-0}"
         ;;
 esac
 

@@ -533,8 +533,7 @@ iw::secret_value_from_file() {
         iw::passthrough
     fi
     if iw::opt_index help >/dev/null; then
-        iw::without_wrapper_flags "${IW_ORIG_ARGS[@]}"
-        iw::exec "${IW_CLI_ARGS[@]}"
+        iw::help
     fi
 
     iw::take_bool_opt stdin
@@ -586,6 +585,56 @@ iw::secret_value_from_file() {
     IW_ARGS[bare[0]]="${IW_ARGS[bare[0]]}=@$src"
     iw::opt_remove "$file_idx"
     iw::run
+}
+
+# Show the real CLI's --help for the command, minus the wrapper's flags (the
+# CLI would reject them), with a section on those flags added before "Global
+# Flags:", or at the end if there is none. If the CLI fails, its output is
+# passed on as is, with its exit status.
+iw::help() {
+    iw::without_wrapper_flags "${IW_ORIG_ARGS[@]}"
+    [[ -z ${INFISICAL_WRAPPER_DRY_RUN:-} ]] || iw::exec "${IW_CLI_ARGS[@]}"
+    local real out rc=0 line added=""
+    real=$(iw::real_bin)
+    out=$("$real" "${IW_CLI_ARGS[@]}") || rc=$?
+    if ((rc != 0)); then
+        [[ -z $out ]] || printf '%s\n' "$out"
+        exit "$rc"
+    fi
+    while IFS= read -r line; do
+        if [[ -z $added && $line == "Global Flags:" ]]; then
+            iw::wrapper_flags_help
+            printf '\n'
+            added=1
+        fi
+        printf '%s\n' "$line"
+    done <<<"$out"
+    if [[ -z $added ]]; then
+        printf '\n'
+        iw::wrapper_flags_help
+    fi
+    exit 0
+}
+
+# Print the "Wrapper Flags" help section, laid out like cobra's.
+iw::wrapper_flags_help() {
+    local flag width=0
+    local -a flags
+    mapfile -t flags < <(printf '%s\n' "${!IW_WRAPPER_FLAGS[@]}" | sort)
+    for flag in "${flags[@]}"; do
+        if ((${#flag} > width)); then
+            width=${#flag}
+        fi
+    done
+    printf 'Wrapper Flags (added by infisical-wrapper):\n'
+    for flag in "${flags[@]}"; do
+        printf '      --%-*s   %s\n' "$width" "$flag" "${IW_WRAPPER_FLAGS[$flag]}"
+    done
+    printf '\n'
+    printf '%s\n' \
+        "  With one secret NAME given without =VALUE, --file PATH reads NAME's value" \
+        "  from PATH (- for stdin). With neither --file nor --stdin, NAME's value is" \
+        "  prompted for on a terminal."
 }
 
 # iw::take_bool_opt NAME
