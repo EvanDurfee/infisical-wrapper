@@ -450,6 +450,23 @@ iw::opt_remove() {
     IW_OPT_KINDS=("${IW_OPT_KINDS[@]}")
 }
 
+# Remove all but the last option named NAME, which keeps its place: the real
+# CLI (cobra) uses the last value of a flag given more than once.
+iw::opt_keep_last() {
+    local i last=-1
+    for i in "${!IW_OPT_NAMES[@]}"; do
+        if [[ ${IW_OPT_NAMES[i]} == "$1" ]]; then
+            last=$i
+        fi
+    done
+    # Downwards, so removing one doesn't move the ones still to check.
+    for ((i = last - 1; i >= 0; i--)); do
+        if [[ ${IW_OPT_NAMES[i]} == "$1" ]]; then
+            iw::opt_remove "$i"
+        fi
+    done
+}
+
 # Rebuild a command line from IW_PATH, the parsed options and IW_ARGS, and
 # run the real CLI with it.
 iw::run() {
@@ -524,6 +541,7 @@ iw::secret_value_from_file() {
     local stdin=$IW_BOOL
     iw::take_bool_opt keep-newline
     local keep_newline=$IW_BOOL
+    iw::opt_keep_last file
     if [[ -n $stdin ]]; then
         if iw::opt_index file >/dev/null; then
             iw::die "--stdin and --file cannot be used together"
@@ -598,7 +616,8 @@ iw::take_bool_opt() {
 iw::stdin_without_final_newline() {
     local input=/dev/stdin script='$ s/\r\?\n$//'
     # Without GNU sed the CLI would get an empty value: refuse instead.
-    [[ $(printf 'a\r\n' | sed -z "$script" 2>/dev/null) == a ]] ||
+    # The x stops $(...) from dropping a newline sed failed to remove.
+    [[ $(printf 'a\r\n' | sed -z "$script" 2>/dev/null; echo x) == ax ]] ||
         iw::die "GNU sed is needed to strip the final newline from stdin (or pass --keep-newline)"
     [[ -z ${INFISICAL_WRAPPER_DRY_RUN:-} ]] || input=/dev/null
     exec {IW_VALUE_FD}< <(sed -z "$script" <"$input")

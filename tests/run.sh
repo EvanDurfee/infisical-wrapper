@@ -149,6 +149,44 @@ rm -f -- "$newline_file"
 # With a flag only the CLI's --help knows (the fake CLI serves fake-help.txt).
 expect_bytes '61 62 63' 'abc\n' sm secrets update A --stdin --fake-value x
 
+# --- repeated --file: the last one counts, as in the real CLI ----------------
+expect 'REAL secrets-manager secrets update A=@y' \
+    sm secrets update A --file x --file y
+expect 'REAL secrets-manager secrets update A=@./key.pem' \
+    sm secrets update A --file - --file=./key.pem
+expect 'REAL secrets-manager secrets create --env=dev A=@/dev/fd/10' \
+    sm secrets create --file ./key.pem A --env dev --file -
+# Without a bare name, the last one is passed on, where it was given.
+expect 'REAL secrets-manager secrets set --env=dev --file=b.env --tag=t' \
+    sm secrets set --file a.env --env dev --file b.env --tag t
+expect_error sm secrets update A --file x --file y --stdin
+repeat_file=$(mktemp)
+printf 'abc\n' >"$repeat_file"
+expect_bytes '61 62 63' 'abc\n' sm secrets update A --file "$repeat_file" --file -
+expect_bytes '61 62 63 0a' 'xyz\n' sm secrets update A --file - --file "$repeat_file"
+rm -f -- "$repeat_file"
+
+# --- a sed that can't strip the final newline is refused -------------------
+# This one removes \r but keeps \n; with --keep-newline sed isn't needed.
+fake_sed_dir=$(mktemp -d)
+printf '#!/bin/sh\nexec tr -d "\\r"\n' >"$fake_sed_dir/sed"
+chmod +x -- "$fake_sed_dir/sed"
+got=$(printf 'abc\n' | PATH=$fake_sed_dir:$PATH "$wrapper" sm secrets update A --stdin 2>&1)
+if [[ $got == *'GNU sed is needed'* ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (fake sed): the check passed a sed that keeps the newline\n  got: %s\n' "$got"
+fi
+got=$(printf 'abc\n' | PATH=$fake_sed_dir:$PATH "$wrapper" sm secrets update A --stdin --keep-newline 2>&1)
+if [[ $got == 'REAL secrets-manager secrets update A=@/dev/stdin' ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (fake sed, --keep-newline): got: %s\n' "$got"
+fi
+rm -rf -- "$fake_sed_dir"
+
 # --- update: --file keeps its meaning without a bare name ------------------
 expect 'REAL secrets-manager secrets update --file=.env' \
     secrets-manager secrets update --file .env

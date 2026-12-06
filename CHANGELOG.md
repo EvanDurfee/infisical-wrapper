@@ -21,3 +21,7 @@
   lacks, which are now learned from the real CLI's `--help`. A command line
   using them that still doesn't parse gets getopt's error instead of being
   passed on for the CLI to reject `--stdin`.
+- With `--file` given more than once, the last one counts, as in the real
+  CLI; the wrapper used the first.
+- The check for GNU sed no longer accepts a sed that leaves the final newline
+  in place.
