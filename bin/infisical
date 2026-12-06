@@ -13,6 +13,7 @@
 #                             run (shell-quoted) instead of running it.
 
 set -euo pipefail
+shopt -s extglob
 
 readonly IW_NAME=infisical
 
@@ -40,21 +41,70 @@ declare -A IW_FLAGS=(
     ["secrets-manager secrets create"]="file: stdin show-values tag: type:"
     ["secrets-manager secrets update"]="file: stdin show-values tag: type:"
     ["secrets-manager secrets set"]="file: stdin show-values tag: type:"
+    # The rest are only used by tab completion (see iw::complete).
+    ["secrets-manager secrets get"]="expand include-imports o|output: path: plain projectId: recursive secret-overriding token:"
+    ["secrets-manager secrets delete"]="o|output: path: projectId: token: type: y|yes"
+    ["secrets-manager secrets export"]="e|env: expand f|format: include-imports o|output-file: path: projectId: secret-overriding t|tags: template: token:"
+    ["secrets-manager folders get"]="env: o|output: path: projectId: token:"
+    ["secrets-manager folders create"]="description: env: o|output: path: projectId: token:"
+    ["secrets-manager folders update"]="description: env: name: o|output: path: projectId: token:"
+    ["secrets-manager folders delete"]="env: o|output: path: projectId: token: y|yes"
+    ["secrets-manager environments get"]="o|output: projectId: token:"
+    ["secrets-manager environments create"]="name: o|output: projectId: token:"
+    ["secrets-manager environments update"]="name: o|output: projectId: slug: token:"
+    ["secrets-manager environments delete"]="force o|output: projectId: token: y|yes"
+    ["secrets-manager projects get"]="o|output: token:"
+    ["secrets-manager projects create"]="description: name: o|output: slug: token:"
+    ["secrets-manager projects update"]="description: name: o|output: slug: token:"
+    ["secrets-manager projects delete"]="o|output: token: y|yes"
+    ["secrets-manager dynamic-secrets"]="env: o|output: path: project-slug: projectId: token:"
+    ["secrets-manager dynamic-secrets lease create"]="kubernetes-namespace: o|output: p|path: plain principals: project-slug: projectId: token: ttl:"
+    ["secrets-manager dynamic-secrets lease list"]="o|output: p|path: project-slug: projectId: token:"
+    ["secrets-manager dynamic-secrets lease delete"]="o|output: p|path: project-slug: projectId: token: y|yes"
+    ["secrets-manager dynamic-secrets lease renew"]="o|output: p|path: project-slug: projectId: token: ttl:"
+    ["secrets-manager run"]="c|command: e|env: expand include-imports path: project-config-dir: projectId: recursive secret-overriding t|tags: token: watch watch-interval:"
 )
 
-# Known subcommands, used to find where the command path ends. Only nodes on
-# the way to a handler need to be listed.
+# Known subcommands, used to find where the command path ends. Nodes on the
+# way to a handler must be listed; the rest are for tab completion.
 declare -A IW_COMMANDS=(
     ["secrets-manager"]=1
     ["secrets-manager secrets"]=1
     ["secrets-manager secrets create"]=1
     ["secrets-manager secrets update"]=1
     ["secrets-manager secrets set"]=1  # upsert; hidden from the CLI's help
+    ["secrets-manager secrets get"]=1
+    ["secrets-manager secrets delete"]=1
+    ["secrets-manager secrets export"]=1
+    ["secrets-manager folders"]=1
+    ["secrets-manager folders get"]=1
+    ["secrets-manager folders create"]=1
+    ["secrets-manager folders update"]=1
+    ["secrets-manager folders delete"]=1
+    ["secrets-manager environments"]=1
+    ["secrets-manager environments get"]=1
+    ["secrets-manager environments create"]=1
+    ["secrets-manager environments update"]=1
+    ["secrets-manager environments delete"]=1
+    ["secrets-manager projects"]=1
+    ["secrets-manager projects get"]=1
+    ["secrets-manager projects create"]=1
+    ["secrets-manager projects update"]=1
+    ["secrets-manager projects delete"]=1
+    ["secrets-manager dynamic-secrets"]=1
+    ["secrets-manager dynamic-secrets lease"]=1
+    ["secrets-manager dynamic-secrets lease create"]=1
+    ["secrets-manager dynamic-secrets lease list"]=1
+    ["secrets-manager dynamic-secrets lease delete"]=1
+    ["secrets-manager dynamic-secrets lease renew"]=1
+    ["secrets-manager run"]=1
 )
 
 # Aliases, keyed by "<parent path> <alias>" (no leading space at the root).
 declare -A IW_ALIASES=(
     ["sm"]="secrets-manager"
+    ["secrets-manager environment"]="environments"
+    ["secrets-manager project"]="projects"
 )
 
 # ---------------------------------------------------------------------------
@@ -433,6 +483,333 @@ iw_cmd__secrets-manager__secrets__update() { iw::secret_value_from_file "$@"; }
 iw_cmd__secrets-manager__secrets__set() { iw::secret_value_from_file "$@"; }
 
 # ---------------------------------------------------------------------------
+# Tab completion
+# ---------------------------------------------------------------------------
+#
+# The CLI's completion scripts (`infisical completion bash|zsh|fish|...`) ask
+# the program for candidates by running `infisical __complete ARGS... CUR`
+# (or __completeNoDesc), and read back one "candidate<TAB>description" per
+# line, then ":DIRECTIVE". Since this wrapper is the `infisical` on PATH, it
+# gets those calls. It answers the ones it knows better than the CLI (secret,
+# folder, environment, project and profile names, folder paths, fixed value
+# lists) and passes the rest through.
+#
+# Security: secret names come from `secrets get -o json`, whose output also
+# holds the values. That output goes straight down a pipe into jq, which keeps
+# only the names; values are never stored, printed or put in arguments. A
+# --token typed on the command line is handed to lookups as INFISICAL_TOKEN in
+# their environment, not as an argument. Lookups get stdin from /dev/null so
+# they can never prompt, and their stderr is discarded.
+#
+# Environment:
+#   INFISICAL_WRAPPER_COMPLETION_TIMEOUT  seconds a lookup may take (default 5)
+
+readonly IW_DIR_NOSPACE=2 IW_DIR_NOFILE=4
+
+# Print "LONG KIND" for the flag FLAG (--long or -s) as seen by command PATH,
+# preferring the most specific command's definition. Return 1 if unknown.
+iw::flag_lookup() {
+    local path=$1 flag=$2 prefix="" word spec
+    local -a words prefixes=(.)
+    read -ra words <<<"$path"
+    for word in "${words[@]}"; do
+        prefix=${prefix:+$prefix }$word
+        prefixes=("$prefix" "${prefixes[@]}")
+    done
+    for prefix in "${prefixes[@]}"; do
+        for spec in ${IW_FLAGS[$prefix]-}; do
+            iw::split_spec "$spec"
+            if [[ $flag == "--$IW_SPEC_LONG" || ($flag == -? && -n $IW_SPEC_SHORT && $flag == "-$IW_SPEC_SHORT") ]]; then
+                printf '%s %s\n' "$IW_SPEC_LONG" "$IW_SPEC_KIND"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Run the real CLI for a completion lookup, with the connection flags from the
+# command line being completed. Output (JSON, usually) goes to stdout, which
+# callers must pipe straight into a filter.
+iw::lookup() {
+    local real
+    real=$(iw::real_bin)
+    local -a cmd=("$real" "$@" "${IW_CTX_ARGS[@]}" --silent --telemetry=false)
+    if command -v timeout >/dev/null; then
+        cmd=(timeout "${INFISICAL_WRAPPER_COMPLETION_TIMEOUT:-5}" "${cmd[@]}")
+    fi
+    if [[ -n ${IW_CTX_TOKEN-} ]]; then
+        INFISICAL_TOKEN=$IW_CTX_TOKEN "${cmd[@]}" </dev/null 2>/dev/null
+    else
+        "${cmd[@]}" </dev/null 2>/dev/null
+    fi
+}
+
+# jq definitions: `name` keeps strings that are safe to offer as a candidate;
+# `desc` flattens a description.
+#
+# Candidates come from the server, so anyone who can name a secret, folder,
+# environment or project can choose them. They must be safe to hand to the
+# shell: cobra's bash script passes candidates without descriptions through
+# `compgen -W`, which expands them, so a name like $(cmd) or `cmd` would run
+# cmd on TAB. Only an allowlist of characters with no meaning to the shell is
+# accepted; anything else is dropped rather than escaped.
+readonly IW_JQ_DEFS='
+    def name: select(type == "string" and test("^[A-Za-z0-9_.:@%+,-]+$"));
+    def desc: tostring | gsub("[[:cntrl:]]"; " ");
+'
+
+# Flags (from the command line) selecting where a lookup looks.
+iw::ctx_flags() {
+    local name
+    for name in "$@"; do
+        if [[ -n ${IW_CTX_OPTS[$name]-} ]]; then
+            printf -- '--%s=%s\0' "$name" "${IW_CTX_OPTS[$name]}"
+        fi
+    done
+}
+
+# Each iw::cands_* prints candidates, one "name<TAB>description" per line.
+
+iw::cands_environments() {
+    local -a flags
+    mapfile -d '' flags < <(iw::ctx_flags projectId)
+    iw::lookup secrets-manager environments get -o json "${flags[@]}" |
+        jq -r "$IW_JQ_DEFS"'.environments[]? | (.slug | name) + "\t" + (.name // "" | desc)'
+}
+
+# iw::cands_projects FIELD  (id or slug)
+iw::cands_projects() {
+    iw::lookup secrets-manager projects get -o json |
+        jq -r --arg f "$1" "$IW_JQ_DEFS"'.[]? | (.[$f] | name) + "\t" + (.name // "" | desc)'
+}
+
+# iw::cands_folders PATH
+iw::cands_folders() {
+    local -a flags
+    mapfile -d '' flags < <(iw::ctx_flags env projectId)
+    iw::lookup secrets-manager folders get -o json --path="$1" "${flags[@]}" |
+        jq -r "$IW_JQ_DEFS"'.[]? | (.name | name) + "\t" + (.description // "" | desc)'
+}
+
+# iw::cands_secrets INCLUDE_IMPORTS  (true or false)
+# The JSON holds secret values; jq reads it from the pipe and emits only names.
+iw::cands_secrets() {
+    local -a flags
+    mapfile -d '' flags < <(iw::ctx_flags env path projectId)
+    iw::lookup secrets-manager secrets get -o json --expand=false \
+        --include-imports="$1" "${flags[@]}" |
+        jq -r "$IW_JQ_DEFS"'[.[]? | .secretKey | name] | unique[]'
+}
+
+iw::cands_profiles() {
+    # `profile list` only prints a table: CURRENT NAME EMAIL ... with "*" in
+    # the CURRENT column for the active profile.
+    iw::lookup profile list | awk 'NR > 1 { print ($1 == "*" ? $2 : $1) }' |
+        jq -Rr "$IW_JQ_DEFS"'name'
+}
+
+# Folder paths for --path: list the folders under the part of CUR up to its
+# last "/", and offer each as a path ending in "/" (so TAB can go deeper).
+iw::cands_paths() {
+    local cur=$1 dir name rest
+    [[ -z $cur || $cur == /* ]] || return 0
+    dir=${cur%/*}/
+    [[ $cur == */* ]] || dir=/
+    while IFS=$'\t' read -r name rest; do
+        printf '%s%s/\t%s\n' "$dir" "$name" "$rest"
+    done < <(name=${dir%/} && iw::cands_folders "${name:-/}")
+}
+
+# Return status of the iw::complete_* functions meaning "not handled here:
+# let the real CLI answer". Any other status means the candidates printed (if
+# any) are the answer, even if a lookup failed.
+readonly IW_NOT_MINE=100
+
+# Candidates for the value of flag LONG of command PATH.
+iw::complete_flag_value() {
+    local path=$1 long=$2 cur=$3
+    case $long in
+        log-level) printf '%s\n' trace debug info warn error fatal; return ;;
+        log-format) printf '%s\n' console plain json; return ;;
+        log-destination) printf '%s\n' stderr stdout; return ;;
+        profile) iw::cands_profiles; return ;;
+    esac
+    [[ $path == secrets-manager\ * ]] || return $IW_NOT_MINE
+    case $path:$long in
+        *:env) iw::cands_environments ;;
+        *:path) iw::cands_paths "$cur" ;;
+        *:projectId) iw::cands_projects id ;;
+        *:project-slug) iw::cands_projects slug ;;
+        *" secrets "*:type) printf '%s\n' shared personal ;;
+        *" secrets export":format)
+            printf '%s\n' dotenv dotenv-export dotenv-eval json csv yaml ;;
+        *" secrets export":output-file) return $IW_NOT_MINE ;;
+        *" folders "*:output | *" environments "*:output | *" projects "*:output)
+            printf '%s\n' yaml json ;;
+        *:output) printf '%s\n' yaml json dotenv ;;
+        *) return $IW_NOT_MINE ;;
+    esac
+}
+
+# Candidates for positional argument number INDEX (from 0) of command PATH,
+# given the positional arguments already typed.
+iw::complete_positional() {
+    local path=$1 index=$2
+    shift 2
+    local -a typed=("$@")
+    case $path in
+        "secrets-manager secrets get")
+            iw::cands_secrets true | iw::exclude_typed "${typed[@]}" ;;
+        "secrets-manager secrets "@(delete|update|set))
+            iw::cands_secrets false | iw::exclude_typed "${typed[@]}" ;;
+        "secrets-manager folders "@(get|update|delete))
+            ((index > 0)) || iw::cands_folders "${IW_CTX_OPTS[path]:-/}" ;;
+        "secrets-manager environments "@(get|update|delete))
+            ((index > 0)) || iw::cands_environments ;;
+        "secrets-manager projects "@(get|update|delete))
+            ((index > 0)) || iw::cands_projects slug ;;
+        *) return $IW_NOT_MINE ;;
+    esac
+}
+
+# Drop candidates naming a secret already on the command line (as NAME or
+# NAME=VALUE).
+iw::exclude_typed() {
+    local -A seen=()
+    local arg line
+    for arg in "$@"; do
+        seen[${arg%%=*}]=1
+    done
+    while IFS= read -r line; do
+        [[ -n ${seen[${line%%$'\t'*}]-} ]] || printf '%s\n' "$line"
+    done
+}
+
+# Print the candidates on stdin that start with CUR, in the __complete format,
+# then the directive.
+iw::complete_emit() {
+    local cur=$1 nodesc=$2 directive=$3 line
+    while IFS= read -r line; do
+        [[ -n $line && $line == "$cur"* ]] || continue
+        if [[ -n $nodesc ]]; then
+            line=${line%%$'\t'*}
+        elif [[ $line == *$'\t' ]]; then
+            line=${line%$'\t'}
+        fi
+        printf '%s\n' "$line"
+    done
+    printf ':%d\n' "$directive"
+}
+
+# Pass a flag-name completion through, adding the wrapper's own --stdin flag
+# where it applies.
+iw::complete_flag_names() {
+    local path=$1 cur=$2 nodesc=$3
+    case $path in
+        "secrets-manager secrets "@(create|update|set)) ;;
+        *) iw::passthrough ;;
+    esac
+    local real out
+    real=$(iw::real_bin)
+    out=$("$real" "${IW_ORIG_ARGS[@]}" </dev/null 2>/dev/null) || iw::passthrough
+    local line extra='--stdin'
+    [[ -n $nodesc ]] || extra+=$'\tRead the value of the named secret (or a .env/YAML file) from stdin'
+    while IFS= read -r line; do
+        if [[ $line == :* && $extra == "$cur"* ]]; then
+            printf '%s\n' "$extra"
+            extra=""
+        fi
+        printf '%s\n' "$line"
+    done <<<"$out"
+    exit 0
+}
+
+# iw::complete MODE ARGS...   (MODE is __complete or __completeNoDesc)
+iw::complete() {
+    local nodesc=""
+    [[ $1 == __completeNoDesc ]] && nodesc=1
+    shift
+    (($#)) || iw::passthrough
+    local cur=${!#}
+    local -a words=("${@:1:$#-1}")
+
+    iw::resolve "${words[@]}"
+    local path=$IW_PATH
+
+    # Walk the remaining words, collecting flag values and positional args.
+    declare -gA IW_CTX_OPTS=()
+    IW_CTX_ARGS=()
+    IW_CTX_TOKEN=""
+    local -a positional=()
+    local word pending="" after_dashes="" info long rc
+    for word in "${IW_REST[@]}"; do
+        if [[ -n $pending ]]; then
+            IW_CTX_OPTS[$pending]=$word
+            pending=""
+            continue
+        fi
+        if [[ -n $after_dashes ]]; then
+            positional+=("$word")
+            continue
+        fi
+        case $word in
+            --) after_dashes=1 ;;
+            --*=* | -?=*)
+                if info=$(iw::flag_lookup "$path" "${word%%=*}"); then
+                    IW_CTX_OPTS[${info%% *}]=${word#*=}
+                fi
+                ;;
+            -*)
+                if info=$(iw::flag_lookup "$path" "$word") && [[ $info == *\ value ]]; then
+                    pending=${info%% *}
+                fi
+                ;;
+            *) positional+=("$word") ;;
+        esac
+    done
+
+    # Connection settings carried over to lookups.
+    for long in domain profile org; do
+        if [[ -n ${IW_CTX_OPTS[$long]-} ]]; then
+            IW_CTX_ARGS+=("--$long=${IW_CTX_OPTS[$long]}")
+        fi
+    done
+    IW_CTX_TOKEN=${IW_CTX_OPTS[token]-}
+
+    # Work out what CUR is.
+    local flag="" value
+    if [[ -n $pending ]]; then
+        flag=$pending
+        value=$cur
+    elif [[ -n $after_dashes ]]; then
+        iw::passthrough
+    elif [[ $cur == --*=* || $cur == -?=* ]]; then
+        info=$(iw::flag_lookup "$path" "${cur%%=*}") || iw::passthrough
+        flag=${info%% *}
+        value=${cur#*=}
+    elif [[ $cur == -* ]]; then
+        iw::complete_flag_names "$path" "$cur" "$nodesc"
+    fi
+
+    local cands directive=$IW_DIR_NOFILE
+    rc=0
+    if [[ -n $flag ]]; then
+        cands=$(iw::complete_flag_value "$path" "$flag" "$value") || rc=$?
+        if [[ $flag == path ]]; then
+            directive=$((IW_DIR_NOSPACE | IW_DIR_NOFILE))
+        fi
+    else
+        value=$cur
+        cands=$(iw::complete_positional "$path" "${#positional[@]}" "${positional[@]}") ||
+            rc=$?
+    fi
+    ((rc != IW_NOT_MINE)) || iw::passthrough
+    iw::complete_emit "$value" "$nodesc" "$directive" <<<"$cands"
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -442,6 +819,9 @@ iw::main() {
     ((rc == 4)) || iw::die "GNU getopt (util-linux) is required"
 
     IW_ORIG_ARGS=("$@")
+    case ${1-} in
+        __complete | __completeNoDesc) iw::complete "$@" ;;
+    esac
     iw::resolve "$@"
 
     local handler

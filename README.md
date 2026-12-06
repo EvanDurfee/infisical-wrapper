@@ -8,6 +8,7 @@ that adds conveniences the CLI lacks, such as reading secret values from stdin.
 - bash 4.4+
 - GNU getopt (util-linux)
 - the real `infisical` CLI
+- jq (for tab completion)
 
 ## Install
 
@@ -58,6 +59,45 @@ All of the above works for `secrets-manager secrets create`, `update`, and
 `set` (the upsert form).
 
 Without a bare name, `--file` keeps its usual meaning (a .env or YAML file).
+
+### Tab completion
+
+Load the CLI's own completion script as usual, with the wrapper first on
+`PATH`:
+
+```sh
+source <(infisical completion bash)   # or zsh, fish, powershell
+```
+
+The script asks `infisical __complete ...` for candidates, which reaches the
+wrapper. For `secrets-manager` commands it adds:
+
+| What                                      | Completes                              |
+| ----------------------------------------- | -------------------------------------- |
+| `secrets get/update/set/delete NAME...`   | secret names at `--path` in `--env`    |
+| `folders get/update/delete NAME`          | folder names at `--path`               |
+| `environments get/update/delete SLUG`     | environment slugs                      |
+| `projects get/update/delete SLUG`         | project slugs                          |
+| `--env`, `-e`                             | environment slugs                      |
+| `--path`, `-p`                            | folder paths, one level per TAB        |
+| `--projectId`, `--project-slug`           | project IDs / slugs                    |
+| `--output`, `-o`; `export --format`       | the formats each command accepts       |
+| `--type`                                  | `shared`, `personal`                   |
+| `--stdin` (create/update/set)             | the wrapper's own flag                 |
+
+and, for any command, `--profile`, `--log-level`, `--log-format` and
+`--log-destination`. Everything else is completed by the CLI.
+
+Lookups use the `--env`, `--path`, `--projectId`, `--domain`, `--profile`,
+`--org` and `--token` already on the command line, so candidates match the
+command being typed. Secret names come from `secrets get -o json` piped
+straight into jq, which keeps only the names: values are never stored,
+printed, or put on a command line. Candidates containing anything but
+letters, digits and `_ . : @ % + , -` are dropped, since the shell's
+completion script may expand them. A `--token` is passed to lookups as
+`INFISICAL_TOKEN` in their environment rather than as an argument. A lookup
+never prompts, and gives up after `INFISICAL_WRAPPER_COMPLETION_TIMEOUT`
+seconds (default 5).
 
 ## How it works
 

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Stand-in for the real CLI's read-only commands, for completion tests.
+#
+# Answers the lookups the wrapper makes with canned JSON. Secret listings
+# include values (the contents of FAKE_SECRET_FILE), as the real CLI's do, so
+# tests can check the values never come out of the wrapper.
+#
+# If FAKE_LOG is set, each call appends its arguments (one line, space
+# separated) and whether INFISICAL_TOKEN was in its environment.
+set -u
+
+if [[ -n ${FAKE_LOG:-} ]]; then
+    printf 'ARGS:%s TOKEN_ENV:%s\n' "$(printf ' %s' "$@")" "${INFISICAL_TOKEN:-}" >>"$FAKE_LOG"
+fi
+
+env=dev path=/ imports=true
+for a; do
+    case $a in
+        --env=*) env=${a#*=} ;;
+        --path=*) path=${a#*=} ;;
+        --include-imports=*) imports=${a#*=} ;;
+    esac
+done
+
+value=fake-value
+if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
+    value=$(<"$FAKE_SECRET_FILE")
+fi
+
+case "$*" in
+    __completeNoDesc*)
+        printf -- '--fake-flag\n:4\n'
+        ;;
+    __complete*)
+        printf -- '--fake-flag\tfrom the real CLI\n:4\n'
+        ;;
+    "secrets-manager secrets get"*)
+        # shellcheck disable=SC2016  # literal $ and backticks are the point
+        names=(DB_PASSWORD API_KEY "${env^^}_ONLY" "BAD NAME" $'BAD\tTAB' \
+            '$(touch${IFS}pwned)' '`touch${IFS}pwned`' 'X${IFS}Y' "BAD'Q" 'BAD;X' 'BAD|X' 'BAD*')
+        [[ $path == / ]] || names+=("IN_${path//\//_}")
+        [[ $imports == false ]] || names+=(IMPORTED_KEY)
+        for n in "${names[@]}"; do
+            jq -n --arg k "$n" --arg v "$value" '{secretKey: $k, secretValue: $v}'
+        done | jq -s .
+        ;;
+    "secrets-manager folders get"*)
+        case $path in
+            /) printf '[{"name":"backend","description":"Back end"},{"name":"frontend"}]\n' ;;
+            /backend) printf '[{"name":"services"}]\n' ;;
+            *) printf '[]\n' ;;
+        esac
+        ;;
+    "secrets-manager environments get"*)
+        printf '{"environments":[{"name":"Development","slug":"dev"},{"name":"Production","slug":"prod"}]}\n'
+        ;;
+    "secrets-manager projects get"*)
+        printf '[{"id":"11111111-aaaa","name":"My App","slug":"my-app"},{"id":"22222222-bbbb","name":"Other","slug":"other"}]\n'
+        ;;
+    "profile list"*)
+        printf 'CURRENT  NAME     EMAIL\n*        work     a@example.com\n         personal b@example.com\n'
+        ;;
+    *)
+        echo "fake-infisical-api: unexpected call: $*" >&2
+        exit 1
+        ;;
+esac

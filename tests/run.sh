@@ -209,5 +209,99 @@ fi
 expect 'REAL secrets-manager secrets update A' \
     secrets-manager secrets update A </dev/null
 
+# --- tab completion --------------------------------------------------------
+# expect_complete "EXPECTED LINES (joined by |)" ARGS...
+#   Runs `infisical __completeNoDesc ARGS...` against a fake CLI that serves
+#   canned JSON, and compares the output.
+expect_complete() {
+    local want=$1 got
+    shift
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+        "$wrapper" __completeNoDesc "$@" 2>&1 | paste -sd '|')
+    if [[ $got == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (complete): infisical __completeNoDesc %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+    fi
+}
+
+# Secret names (names with whitespace, control or shell-special characters
+# dropped; already-typed names left out).
+expect_complete 'API_KEY|DB_PASSWORD|DEV_ONLY|IMPORTED_KEY|:4' sm secrets get ''
+expect_complete 'API_KEY|DB_PASSWORD|DEV_ONLY|:4' sm secrets update ''
+expect_complete 'DB_PASSWORD|DEV_ONLY|:4' sm secrets update API_KEY=x DB_X ''
+expect_complete 'DB_PASSWORD|PROD_ONLY|:4' secrets-manager secrets delete API_KEY --env prod ''
+expect_complete 'PROD_ONLY|:4' sm secrets set -e x --env=prod P
+expect_complete 'IN__backend|:4' sm secrets get --path /backend IN
+expect_complete ':4' sm secrets get --env prod NOPE
+# Flag values.
+expect_complete 'dev|prod|:4' sm secrets get --env ''
+expect_complete 'prod|:4' sm secrets get --env=p
+expect_complete 'prod|:4' sm secrets export -e p
+expect_complete '/backend/|/frontend/|:6' sm secrets get --path ''
+expect_complete '/backend/|:6' sm folders create x --path /b
+expect_complete '/backend/services/|:6' sm secrets get --path=/backend/
+expect_complete ':6' sm secrets get --path relative
+expect_complete 'backend|frontend|:4' sm folders delete ''
+expect_complete 'services|:4' sm folders get --path /backend ''
+expect_complete ':4' sm folders get backend ''
+expect_complete 'dev|prod|:4' sm environment get ''
+expect_complete 'my-app|other|:4' sm projects update ''
+expect_complete '11111111-aaaa|22222222-bbbb|:4' sm secrets get --projectId ''
+expect_complete 'my-app|:4' sm dynamic-secrets lease create --project-slug m
+expect_complete '--fake-flag|:4' sm dynamic-secrets lease create ''
+expect_complete 'shared|personal|:4' sm secrets create --type ''
+expect_complete 'json|:4' sm secrets get -o j
+expect_complete 'yaml|json|:4' sm folders get --output ''
+expect_complete 'csv|:4' sm secrets export --format c
+expect_complete 'work|personal|:4' --profile ''
+expect_complete 'debug|:4' sm secrets get -l d
+expect_complete 'plain|:4' --log-format p
+# Flag names: the CLI's, plus the wrapper's --stdin where it applies.
+expect_complete '--fake-flag|--stdin|:4' sm secrets update -
+expect_complete '--fake-flag|:4' sm secrets update --f
+expect_complete '--fake-flag|:4' sm secrets get -
+# Everything else goes to the real CLI.
+expect_complete '--fake-flag|:4' sm secrets ''
+expect_complete '--fake-flag|:4' sm secrets create ''
+expect_complete '--fake-flag|:4' sm secrets export --output-file ''
+expect_complete '--fake-flag|:4' sm run --env dev -- ''
+expect_complete '--fake-flag|:4' secrets get --env ''
+expect_complete '--fake-flag|:4' sm secrets get --tags ''
+
+# Descriptions come through, tab-separated, with __complete.
+got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+    "$wrapper" __complete sm secrets get --projectId 1)
+if [[ $got == $'11111111-aaaa\tMy App\n:4' ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (complete, descriptions): got:\n%s\n' "$got"
+fi
+
+# Lookups get the connection flags, and --token only through the environment.
+# Secret values never reach the output.
+comp_log=$(mktemp)
+comp_secret=$(mktemp)
+trap 'rm -f -- "${secret_file-}" "$comp_log" "$comp_secret"' EXIT
+printf 'v4lue-%s' "$RANDOM$RANDOM" >"$comp_secret"
+got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+    FAKE_LOG=$comp_log FAKE_SECRET_FILE=$comp_secret "$wrapper" __complete \
+    --domain https://x.example --profile work sm secrets get --token tok123 \
+    --projectId p1 --env prod --path /backend '' 2>&1)
+log=$(<"$comp_log")
+if ! grep -qF -- "$(<"$comp_secret")" <<<"$got" &&
+    grep -qF 'DB_PASSWORD' <<<"$got" &&
+    grep -qF -- '--env=prod' <<<"$log" && grep -qF -- '--path=/backend' <<<"$log" &&
+    grep -qF -- '--projectId=p1' <<<"$log" && grep -qF -- '--domain=https://x.example' <<<"$log" &&
+    grep -qF -- '--profile=work' <<<"$log" && grep -qF 'TOKEN_ENV:tok123' <<<"$log" &&
+    [[ $log != *ARGS:*tok123*TOKEN_ENV* ]]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (complete, context/leak):\noutput:\n%s\nlog:\n%s\n' "$got" "$log"
+fi
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))
