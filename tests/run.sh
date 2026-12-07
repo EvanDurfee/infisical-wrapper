@@ -848,5 +848,43 @@ else
     rm -rf -- "$zsh_dir"
 fi
 
+# --- completion shows the CLI's warning that .infisical.yaml set the domain --
+# A lookup sends credentials to that domain, so the user must see it. The
+# domain comes from the file, so control characters are removed.
+domain_warning="infisical-wrapper: Warning: Using domain 'http://evil]0;titleexample' from .infisical.yaml (or a legacy .infisical.json); all requests and credentials will be sent there."
+evil_domain=$'http://evil\e]0;title\aexample'
+
+# check_domain_warning WHAT WANT GOT
+check_domain_warning() {
+    if [[ $3 == "$2" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (domain warning, %s)\n  want: %q\n  got:  %q\n' "$1" "$2" "$3"
+    fi
+}
+
+# Without a terminal (setsid: no controlling tty), it goes to stderr; the
+# candidates are unaffected, and the CLI's other stderr is still dropped.
+if command -v setsid >/dev/null; then
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+        FAKE_DOMAIN=$evil_domain setsid -w "$wrapper" __completeNoDesc sm secrets get --env '' 2>&1)
+    check_domain_warning stderr "$domain_warning"$'\ndev\nprod\n:4' "$got"
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+        setsid -w "$wrapper" __completeNoDesc sm secrets get --env '' 2>&1)
+    check_domain_warning 'none to show' $'dev\nprod\n:4' "$got"
+else
+    echo "skipping domain warning tests: setsid not found"
+fi
+
+# On a terminal it goes to /dev/tty, since completion scripts discard stderr.
+if command -v script >/dev/null; then
+    printf -v cmd '%q ' "$wrapper" __completeNoDesc sm secrets get ''
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical-api \
+        FAKE_DOMAIN=$evil_domain script -qec "$cmd 2>/dev/null" /dev/null </dev/null |
+        tr -d '\r' | grep -F 'Using domain')
+    check_domain_warning tty "$domain_warning" "$got"
+fi
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

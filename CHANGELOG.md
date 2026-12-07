@@ -16,6 +16,8 @@
 - Tab completion of secret, folder, environment, project and profile names,
   folder paths, and fixed flag values (formats, `--type`, log options) for
   `secrets-manager` commands, through the CLI's `__complete` protocol.
+  When a `.infisical.yaml` sets the domain a lookup's requests and
+  credentials go to, the CLI's warning is printed to the terminal.
 - A secret value read from stdin (`NAME --stdin`, `NAME --file -`) loses its
   final newline, so `echo value | infisical-wrapper sm secrets update NAME --stdin`
   stores `value`. The new `--keep-newline` flag keeps it. Files named by path

@@ -26,6 +26,14 @@ for a; do
     esac
 done
 
+# If FAKE_DOMAIN is set, lookups warn on stderr, as the real CLI does when a
+# .infisical.yaml sets the domain (in colour, and after other noise).
+if [[ -n ${FAKE_DOMAIN:-} && " $* " != *" --help "* && $* != __complete* ]]; then
+    printf 'some other noise on stderr\n' >&2
+    printf "\e[33mWarning:\e[0m Using domain '%s' from .infisical.yaml (or a legacy .infisical.json); all requests and credentials will be sent there.\n" \
+        "$FAKE_DOMAIN" >&2
+fi
+
 value=fake-value
 if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
     value=$(<"$FAKE_SECRET_FILE")

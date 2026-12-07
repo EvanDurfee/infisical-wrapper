@@ -130,6 +130,12 @@ completion script may expand them. A `--token` is passed to lookups as
 never prompts, and gives up after `INFISICAL_WRAPPER_COMPLETION_TIMEOUT`
 seconds (default 5).
 
+Lookups run the CLI, which takes the server's domain from a `.infisical.yaml`
+in the current directory if it sets one, and sends your credentials there.
+When it does, the CLI's warning naming that domain is printed to the terminal
+(completion scripts hide stderr), so a TAB in someone else's checkout can't
+send them elsewhere unseen.
+
 ## How it works
 
 Commands with a handler are parsed with GNU getopt and rewritten; everything
