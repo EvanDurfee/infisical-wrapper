@@ -3,6 +3,13 @@
 A bash wrapper around the [Infisical CLI](https://infisical.com/docs/cli/overview)
 that adds conveniences the CLI lacks, such as reading secret values from stdin.
 
+## Warning
+
+I wrote / directed claude to write this wrapper for two purposes, better
+security (stdin / prompted secret values instead of args) and better
+tab completions. While I've tested it myself and had opus take many
+cracks at looking for bugs, it's still a very vibes-based project.
+
 ## Requirements
 
 - bash 4.4+
