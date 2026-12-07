@@ -310,9 +310,14 @@ iw::resolve() {
                 IW_REST+=("$arg")
                 ;;
             *)
-                canon=${IW_ALIASES[${IW_PATH:+$IW_PATH }$arg]-$arg}
-                next=${IW_PATH:+$IW_PATH }$canon
-                if [[ -n ${IW_COMMANDS[$next]-} ]]; then
+                # An empty word is never a command (and an empty key is a
+                # "bad array subscript" error).
+                next=""
+                if [[ -n $arg ]]; then
+                    canon=${IW_ALIASES[${IW_PATH:+$IW_PATH }$arg]-$arg}
+                    next=${IW_PATH:+$IW_PATH }$canon
+                fi
+                if [[ -n $next && -n ${IW_COMMANDS[$next]-} ]]; then
                     IW_PATH=$next
                     iw::_learn_flags "$IW_PATH"
                 else
@@ -675,6 +680,9 @@ iw::stdin_without_final_newline() {
         iw::die "GNU sed is needed to strip the final newline from stdin (or pass --keep-newline)"
     [[ -z ${INFISICAL_WRAPPER_DRY_RUN:-} ]] || input=/dev/null
     exec {IW_VALUE_FD}< <(sed -z "$script" <"$input")
+    # stdin is sed's now (it has its own copy of the descriptor): the real
+    # CLI must not read it too, or the two would split the value between them.
+    exec </dev/null
 }
 
 # iw::prompt_secret NAME
@@ -1007,12 +1015,16 @@ iw::complete_positional() {
 # NAME=VALUE).
 iw::exclude_typed() {
     local -A seen=()
-    local arg line
+    local arg line key
+    # Empty keys are skipped: they name no secret, and would be a "bad array
+    # subscript" error.
     for arg in "$@"; do
-        seen[${arg%%=*}]=1
+        key=${arg%%=*}
+        [[ -z $key ]] || seen[$key]=1
     done
     while IFS= read -r line; do
-        [[ -n ${seen[${line%%$'\t'*}]-} ]] || printf '%s\n' "$line"
+        key=${line%%$'\t'*}
+        [[ -n $key && -n ${seen[$key]-} ]] || printf '%s\n' "$line"
     done
 }
 

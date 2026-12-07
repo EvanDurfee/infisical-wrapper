@@ -41,3 +41,7 @@
   `update` and `set`; as in the real CLI, the last `--help` counts.
 - `--file -` without a secret name reads the .env/YAML file from stdin, as a
   lone `--stdin` does, instead of being passed on as a file named `-`.
+- When the wrapper strips the final newline from a value read from stdin, the
+  real CLI's stdin is `/dev/null`, so the CLI can't read part of the value.
+- An empty argument (`infisical-wrapper ""`, or completing after `""` or
+  `=VALUE`) no longer fails with "bad array subscript".

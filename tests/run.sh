@@ -165,6 +165,31 @@ rm -f -- "$newline_file"
 # With a flag only the CLI's --help knows (the fake CLI serves fake-help.txt).
 expect_bytes '61 62 63' 'abc\n' sm secrets update A --stdin --fake-value x
 
+# expect_cli_stdin "WANT" ARGS...
+#   Pipes a value to the wrapper, runs it against the fake CLI, and compares
+#   what the CLI's stdin is (a path, or "pipe" for any pipe).
+expect_cli_stdin() {
+    local want=$1 got
+    shift
+    got=$(printf 'abc\n' |
+        INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-infisical \
+            FAKE_STDIN=1 "$wrapper" "$@" 2>&1 | sed -n '/^STDIN: /{s///; s/^pipe:.*/pipe/; p}')
+    if [[ $got == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (CLI stdin): infisical-wrapper %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+    fi
+}
+
+# When sed reads the value from stdin, the CLI gets /dev/null, so it can't
+# take any of the value's bytes; when the CLI reads stdin itself, it keeps it.
+expect_cli_stdin /dev/null sm secrets update A --stdin
+expect_cli_stdin /dev/null sm secrets set A --file -
+expect_cli_stdin pipe sm secrets update A --stdin --keep-newline
+expect_cli_stdin pipe sm secrets create --stdin
+expect_cli_stdin pipe sm secrets update A=1
+
 # --- repeated --file: the last one counts, as in the real CLI ----------------
 expect 'REAL secrets-manager secrets update A=@y' \
     sm secrets update A --file x --file y
@@ -221,6 +246,13 @@ expect 'REAL secrets set A=1' \
 expect 'REAL --version' \
     --version
 expect 'REAL'
+# An empty word is never a command (it used to be a "bad array subscript").
+expect "REAL '' x" \
+    '' x
+expect "REAL sm secrets '' x" \
+    sm secrets '' x
+expect "REAL secrets-manager secrets update ''" \
+    sm secrets update ''
 
 # --- --help shows the wrapper's flags too -------------------------------------
 # expect_help HELP_FILE ARGS...
@@ -452,6 +484,9 @@ expect_complete 'API_KEY|DB_PASSWORD|DEV_ONLY|:4' sm secrets update ''
 expect_complete 'DB_PASSWORD|DEV_ONLY|:4' sm secrets update API_KEY=x DB_X ''
 expect_complete 'DB_PASSWORD|PROD_ONLY|:4' secrets-manager secrets delete API_KEY --env prod ''
 expect_complete 'PROD_ONLY|:4' sm secrets set -e x --env=prod P
+# Typed args with no name (empty, or just =VALUE) exclude nothing.
+expect_complete 'API_KEY|DB_PASSWORD|DEV_ONLY|:4' sm secrets update '' =x ''
+expect_complete '--fake-flag|:4' '' ''
 expect_complete 'IN__backend|:4' sm secrets get --path /backend IN
 expect_complete ':4' sm secrets get --env prod NOPE
 # Flag values.

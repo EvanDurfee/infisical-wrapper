@@ -8,6 +8,9 @@
 #
 # If FAKE_HEX is set, print each value's exact bytes in hex instead.
 #
+# If FAKE_STDIN is set, also print what the CLI's stdin is (a path, or
+# pipe:[N] for a pipe).
+#
 # Answers --help (or -h) with fake-help.txt, which lists flags the wrapper's
 # registry lacks, as a newer CLI's help might; or with FAKE_HELP_FILE, then
 # exiting with FAKE_HELP_STATUS (default 0).
@@ -26,6 +29,10 @@ esac
 printf 'ARGS:'
 printf ' %s' "$@"
 printf '\n'
+
+if [[ -n ${FAKE_STDIN:-} ]]; then
+    printf 'STDIN: %s\n' "$(readlink /proc/$$/fd/0)"
+fi
 
 secret=""
 if [[ -n ${FAKE_SECRET_FILE:-} ]]; then
