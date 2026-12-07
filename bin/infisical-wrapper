@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # infisical-wrapper: this line marks the file as the wrapper (iw::is_wrapper)
 #
-# infisical - wrapper around the Infisical CLI.
+# infisical-wrapper - wrapper around the Infisical CLI.
 #
-# Put this script's directory ahead of the real `infisical` on PATH. Commands
-# with a registered handler are parsed (with GNU getopt), rewritten, and then
-# passed to the real CLI; everything else is passed through untouched.
+# Put this script's directory on PATH and run `infisical-wrapper` wherever you
+# would run `infisical`. Commands with a registered handler are parsed (with
+# GNU getopt), rewritten, and then passed to the real CLI; everything else is
+# passed through untouched.
 #
 # Environment:
 #   INFISICAL_REAL_BIN        Path to the real CLI (default: the first
@@ -17,7 +18,9 @@
 set -euo pipefail
 shopt -s extglob
 
-readonly IW_NAME=infisical
+# The wrapper's own name (for messages), and the real CLI's (looked up on PATH).
+readonly IW_NAME=infisical-wrapper
+readonly IW_REAL_NAME=infisical
 
 # ---------------------------------------------------------------------------
 # Command and flag registry
@@ -169,7 +172,7 @@ iw::real_bin() {
         iw::is_wrapper "$candidate" && continue
         printf '%s\n' "$candidate"
         return
-    done < <(type -ap "$IW_NAME")
+    done < <(type -ap "$IW_REAL_NAME")
     iw::die "could not find the real infisical CLI on PATH (set INFISICAL_REAL_BIN)"
 }
 
@@ -698,10 +701,11 @@ iw_cmd__secrets-manager__secrets__set() { iw::secret_value_from_file "$@"; }
 # ---------------------------------------------------------------------------
 #
 # The CLI's completion scripts (`infisical completion bash|zsh|fish|...`) ask
-# the program for candidates by running `infisical __complete ARGS... CUR`
-# (or __completeNoDesc), and read back one "candidate<TAB>description" per
-# line, then ":DIRECTIVE". Since this wrapper is the `infisical` on PATH, it
-# gets those calls. It answers the ones it knows better than the CLI (secret,
+# the program for candidates by running `PROGRAM __complete ARGS... CUR` (or
+# __completeNoDesc), where PROGRAM is the command word typed, and read back
+# one "candidate<TAB>description" per line, then ":DIRECTIVE". The scripts
+# `infisical-wrapper completion SHELL` prints (see iw::completion_script) are
+# registered for `infisical-wrapper`, so the wrapper gets those calls. It answers the ones it knows better than the CLI (secret,
 # folder, environment, project and profile names, folder paths, fixed value
 # lists) and passes the rest through.
 #
@@ -714,6 +718,48 @@ iw_cmd__secrets-manager__secrets__set() { iw::secret_value_from_file "$@"; }
 #
 # Environment:
 #   INFISICAL_WRAPPER_COMPLETION_TIMEOUT  seconds a lookup may take (default 5)
+
+# Print the real CLI's `completion ...` output with the lines that name the
+# program to complete changed from `infisical` to `infisical-wrapper`. The
+# rest of each script (function names included) is left as is: it runs
+# whatever command word was typed. Exits with the CLI's status.
+iw::completion_script() {
+    [[ -z ${INFISICAL_WRAPPER_DRY_RUN:-} ]] || iw::passthrough
+    local real rc=0
+    real=$(iw::real_bin)
+    "$real" "$@" | iw::_rename_in_completion || rc=$?
+    exit "$rc"
+}
+
+iw::_rename_in_completion() {
+    local line r=$IW_REAL_NAME n=$IW_NAME
+    while IFS= read -r line || [[ -n $line ]]; do
+        case $line in
+            # bash: complete [-o ...] -F __start_infisical infisical
+            *" -F __start_$r $r") line=${line%" $r"}" $n" ;;
+            # zsh: the #compdef tag, and the check that runs _infisical when
+            # the file is autoloaded from fpath (as _infisical-wrapper).
+            # The tag only counts when the file is autoloaded, so register
+            # explicitly too, for `source <(infisical-wrapper completion zsh)`.
+            "#compdef $r")
+                printf '%s\n' "#compdef $n" \
+                    "if (( \$+functions[compdef] )); then" \
+                    "    compdef _$r $n" \
+                    "else" \
+                    "    print -u2 '$n: run compinit before loading this completion script'" \
+                    "fi"
+                continue
+                ;;
+            *"\"\$funcstack[1]\" = \"_$r\""*) line=${line/"\"_$r\""/"\"_$n\""} ;;
+            # fish
+            *"type -q \"$r\""* | *"--do-complete \"$r \""*) line=${line/"\"$r"/"\"$n"} ;;
+            "complete -c $r "*) line="complete -c $n ${line#"complete -c $r "}" ;;
+            # powershell
+            *"-CommandName '$r'"*) line=${line/"'$r'"/"'$n'"} ;;
+        esac
+        printf '%s\n' "$line"
+    done
+}
 
 readonly IW_DIR_NOSPACE=2 IW_DIR_NOFILE=4
 
@@ -1159,6 +1205,7 @@ iw::main() {
     IW_ORIG_ARGS=("$@")
     case ${1-} in
         __complete | __completeNoDesc) iw::complete "$@" ;;
+        completion) iw::completion_script "$@" ;;
     esac
     iw::resolve "$@"
 

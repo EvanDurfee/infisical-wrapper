@@ -2,13 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the wrapper is now `bin/infisical-wrapper` and no longer
+  shadows the real `infisical` on `PATH`; run `infisical-wrapper` instead (or
+  `alias infisical=infisical-wrapper`). Error messages start with
+  `infisical-wrapper:`.
+
 ### Added
 
+- `infisical-wrapper completion SHELL` prints the CLI's completion script
+  registered for `infisical-wrapper`.
 - Tab completion of secret, folder, environment, project and profile names,
   folder paths, and fixed flag values (formats, `--type`, log options) for
   `secrets-manager` commands, through the CLI's `__complete` protocol.
 - A secret value read from stdin (`NAME --stdin`, `NAME --file -`) loses its
-  final newline, so `echo value | infisical sm secrets update NAME --stdin`
+  final newline, so `echo value | infisical-wrapper sm secrets update NAME --stdin`
   stores `value`. The new `--keep-newline` flag keeps it. Files named by path
   are stored unchanged.
 - `--help` for `secrets-manager secrets create`, `update` and `set` adds a

@@ -20,11 +20,15 @@ cracks at looking for bugs, it's still a very vibes-based project.
 
 ## Install
 
-Put `bin/` ahead of the real CLI on your `PATH`:
+Put `bin/` on your `PATH`:
 
 ```sh
 export PATH="$PWD/bin:$PATH"
 ```
+
+Then run `infisical-wrapper` wherever you would run `infisical`; it takes
+the same commands and flags. To keep typing `infisical`, add
+`alias infisical=infisical-wrapper` to your shell's startup file.
 
 The wrapper runs the first `infisical` on `PATH` that isn't a copy of the
 wrapper (copies are recognized by the marker on line 2 of the script), so an
@@ -36,8 +40,8 @@ to point it at a specific binary instead.
 ### Secret values from stdin or a file
 
 ```sh
-pass show db/password | infisical secrets-manager secrets update DB_PASSWORD --file -
-infisical sm secrets create TLS_KEY --file ./key.pem
+pass show db/password | infisical-wrapper secrets-manager secrets update DB_PASSWORD --file -
+infisical-wrapper sm secrets create TLS_KEY --file ./key.pem
 ```
 
 With a single bare secret name (no `=`), `--file` gives that secret's value,
@@ -53,8 +57,8 @@ infisical secrets-manager secrets create TLS_KEY=@./key.pem
 A lone `--stdin` (no bare name) reads a .env or YAML file of secrets from stdin.
 
 A value read from stdin loses one final newline (`\n` or `\r\n`), the one
-`echo` or an editor adds, so `echo s3cret | infisical sm secrets update A
---stdin` stores `s3cret`. Only that one newline goes: a value ending in two
+`echo` or an editor adds, so `echo s3cret | infisical-wrapper sm secrets
+update A --stdin` stores `s3cret`. Only that one newline goes: a value ending in two
 keeps one. Pass `--keep-newline` to store stdin exactly as given. The value
 streams through `sed` to the CLI on a pipe (`/dev/fd/N`); it isn't written
 to disk or held in a variable, so binary data passes through intact.
@@ -66,7 +70,7 @@ final newline included. To strip it from a file, read the file from stdin:
 ### Prompting for values
 
 ```sh
-infisical sm secrets update DB_PASSWORD API_KEY
+infisical-wrapper sm secrets update DB_PASSWORD API_KEY
 Value for DB_PASSWORD:
 Value for API_KEY:
 ```
@@ -85,15 +89,19 @@ Without a bare name, `--file` keeps its usual meaning (a .env or YAML file);
 
 ### Tab completion
 
-Load the CLI's own completion script as usual, with the wrapper first on
-`PATH`:
+Load the completion script the wrapper prints:
 
 ```sh
-source <(infisical completion bash)   # or zsh, fish, powershell
+source <(infisical-wrapper completion bash)   # or zsh, fish, powershell
 ```
 
-The script asks `infisical __complete ...` for candidates, which reaches the
-wrapper. For `secrets-manager` commands it adds:
+In zsh, source it after `compinit` (compinit drops completions registered
+before it runs), or save it as `_infisical-wrapper` in a directory on
+`fpath`.
+
+It is the CLI's own script, registered for `infisical-wrapper` instead of
+`infisical`, so it asks `infisical-wrapper __complete ...` for candidates.
+For `secrets-manager` commands it adds:
 
 | What                                      | Completes                              |
 | ----------------------------------------- | -------------------------------------- |

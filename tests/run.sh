@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests for bin/infisical. Runs the wrapper in dry-run mode and compares the
+# Tests for bin/infisical-wrapper. Runs the wrapper in dry-run mode and compares the
 # command it would run against the expected one.
 
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-wrapper=$here/../bin/infisical
+wrapper=$here/../bin/infisical-wrapper
 
 export INFISICAL_REAL_BIN=REAL
 export INFISICAL_WRAPPER_DRY_RUN=1
@@ -22,7 +22,7 @@ expect() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL: infisical %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+        printf 'FAIL: infisical-wrapper %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
     fi
 }
 
@@ -30,7 +30,7 @@ expect() {
 expect_error() {
     if "$wrapper" "$@" >/dev/null 2>&1; then
         fail=$((fail + 1))
-        printf 'FAIL (expected error): infisical %s\n' "$*"
+        printf 'FAIL (expected error): infisical-wrapper %s\n' "$*"
     else
         pass=$((pass + 1))
     fi
@@ -139,7 +139,7 @@ expect_bytes() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (bytes): printf %q | infisical %s\n  want: %s\n  got:  %s\n' \
+        printf 'FAIL (bytes): printf %q | infisical-wrapper %s\n  want: %s\n  got:  %s\n' \
             "$input" "$*" "$want" "$got"
     fi
 }
@@ -244,7 +244,7 @@ expect_help() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (help): infisical %s\n  got (exit %d):\n%s\n' "$*" "$rc" "$got"
+        printf 'FAIL (help): infisical-wrapper %s\n  got (exit %d):\n%s\n' "$*" "$rc" "$got"
     fi
 }
 
@@ -284,7 +284,7 @@ expect_learned() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (learned flags): infisical %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+        printf 'FAIL (learned flags): infisical-wrapper %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
     fi
 }
 
@@ -316,16 +316,16 @@ expect_unparsed() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (unparsed): infisical %s\n  want line: %s\n  got (exit %d):\n%s\n' \
+        printf 'FAIL (unparsed): infisical-wrapper %s\n  want line: %s\n  got (exit %d):\n%s\n' \
             "$*" "$want" "$rc" "$got"
     fi
 }
 
-expect_unparsed "infisical: unrecognized option '--bogus'" \
+expect_unparsed "infisical-wrapper: unrecognized option '--bogus'" \
     sm secrets update A --stdin --bogus
-expect_unparsed "infisical: option '--fake-value' requires an argument" \
+expect_unparsed "infisical-wrapper: option '--fake-value' requires an argument" \
     sm secrets update A --keep-newline --file - --fake-value
-expect_unparsed "infisical: unrecognized option '--bogus=1'" \
+expect_unparsed "infisical-wrapper: unrecognized option '--bogus=1'" \
     sm secrets set --bogus=1 --stdin
 
 # --- interactive prompt (needs a pty; uses util-linux `script`) ------------
@@ -343,7 +343,7 @@ expect_prompt() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (prompt): infisical %s\n  want line: %s\n  got:\n%s\n' "$*" "$want" "$got"
+        printf 'FAIL (prompt): infisical-wrapper %s\n  want line: %s\n  got:\n%s\n' "$*" "$want" "$got"
     fi
 }
 
@@ -358,7 +358,7 @@ if command -v script >/dev/null; then
         secrets-manager secrets create A=1
     expect_prompt $'v\n' 'A -> [v]' \
         sm secrets set A --env dev
-    expect_prompt $'\n' 'infisical: no value entered for A' \
+    expect_prompt $'\n' 'infisical-wrapper: no value entered for A' \
         secrets-manager secrets create A
 else
     echo "skipping prompt tests: util-linux script not found"
@@ -393,7 +393,7 @@ expect_no_leak() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (leak, %s): infisical %s\n%s\n' "$1" "${*:2}" "$got"
+        printf 'FAIL (leak, %s): infisical-wrapper %s\n%s\n' "$1" "${*:2}" "$got"
     fi
 }
 
@@ -430,7 +430,7 @@ expect 'REAL secrets-manager secrets update A' \
 
 # --- tab completion --------------------------------------------------------
 # expect_complete "EXPECTED LINES (joined by |)" ARGS...
-#   Runs `infisical __completeNoDesc ARGS...` against a fake CLI that serves
+#   Runs `infisical-wrapper __completeNoDesc ARGS...` against a fake CLI that serves
 #   canned JSON, and compares the output.
 expect_complete() {
     local want=$1 got
@@ -441,7 +441,7 @@ expect_complete() {
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
-        printf 'FAIL (complete): infisical __completeNoDesc %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
+        printf 'FAIL (complete): infisical-wrapper __completeNoDesc %s\n  want: %s\n  got:  %s\n' "$*" "$want" "$got"
     fi
 }
 
@@ -591,9 +591,13 @@ mkdir -- "$bin_dir"/{a,b,link,real,tools}
 for tool in env bash getopt timeout; do
     ln -s -- "$(type -P "$tool")" "$bin_dir/tools/$tool"
 done
-cp -- "$wrapper" "$bin_dir/a/infisical"
-cp -- "$wrapper" "$bin_dir/b/infisical"
-ln -s -- "$wrapper" "$bin_dir/link/infisical"
+# Each holds the wrapper under its own name and under the real CLI's, as a
+# copy of an older version installed as `infisical` would be.
+for name in infisical-wrapper infisical; do
+    cp -- "$wrapper" "$bin_dir/a/$name"
+    cp -- "$wrapper" "$bin_dir/b/$name"
+    ln -s -- "$wrapper" "$bin_dir/link/$name"
+done
 printf '#!/bin/sh\necho "real CLI: $*"\n' >"$bin_dir/real/infisical"
 chmod +x -- "$bin_dir/real/infisical"
 
@@ -623,25 +627,57 @@ expect_found() {
 }
 
 # Each run is under timeout: a wrapper that runs itself never finishes.
+expect_found 'real CLI: --version' a:b:real timeout 10 infisical-wrapper --version
+expect_found 'real CLI: --version' b:a:real timeout 10 infisical-wrapper --version
 expect_found 'real CLI: --version' a:b:real timeout 10 infisical --version
-expect_found 'real CLI: --version' b:a:real timeout 10 infisical --version
-expect_found 'real CLI: --version' a:b:real timeout 10 "$bin_dir/b/infisical" --version
-expect_found 'real CLI: --version' link:a:real timeout 10 infisical --version
+expect_found 'real CLI: --version' a:b:real timeout 10 "$bin_dir/b/infisical-wrapper" --version
+expect_found 'real CLI: --version' link:a:real timeout 10 infisical-wrapper --version
 expect_found 'real CLI: --version' a:link:b:real timeout 10 "$wrapper" --version
 expect_found 'real CLI: x' a:b \
-    INFISICAL_REAL_BIN="$bin_dir/real/infisical" timeout 10 infisical x
+    INFISICAL_REAL_BIN="$bin_dir/real/infisical" timeout 10 infisical-wrapper x
 expect_found '*could not find the real infisical CLI*' a:b:link:tools \
-    timeout 10 infisical --version
+    timeout 10 infisical-wrapper --version
 # INFISICAL_REAL_BIN naming a copy of the wrapper, by path or by a name that
 # PATH resolves to one, is an error rather than a loop.
 expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
-    INFISICAL_REAL_BIN="$bin_dir/b/infisical" timeout 10 infisical --version
+    INFISICAL_REAL_BIN="$bin_dir/b/infisical-wrapper" timeout 10 infisical-wrapper --version
 expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
-    INFISICAL_REAL_BIN="$bin_dir/link/infisical" timeout 10 infisical --version
+    INFISICAL_REAL_BIN="$bin_dir/link/infisical" timeout 10 infisical-wrapper --version
 expect_found '*INFISICAL_REAL_BIN*is a copy of this wrapper*' a:real \
-    INFISICAL_REAL_BIN=infisical timeout 10 infisical --version
+    INFISICAL_REAL_BIN=infisical timeout 10 infisical-wrapper --version
 expect_found 'real CLI: --version' real:a \
-    INFISICAL_REAL_BIN=infisical timeout 10 "$bin_dir/a/infisical" --version
+    INFISICAL_REAL_BIN=infisical timeout 10 "$bin_dir/a/infisical-wrapper" --version
+
+# --- completion scripts -----------------------------------------------------
+# `completion SHELL` passes on the real CLI's script, registered for
+# infisical-wrapper instead of infisical. tests/fake-completion.txt holds the
+# lines of cobra's scripts that name the program, plus some to leave alone,
+# as "INPUT ==> EXPECTED" (\n in EXPECTED is a line break).
+expect_completion_script() {
+    local want=$1 got rc=0
+    shift
+    got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-completion \
+        "$wrapper" "$@" 2>&1) || rc=$?
+    if ((rc == 0)) && [[ $got == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (completion script): infisical-wrapper %s (exit %d)\n%s\n' "$*" "$rc" \
+            "$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got"))"
+    fi
+}
+want=$(sed 's/.* ==> //' "$here/fake-completion.txt")
+expect_completion_script "${want//'\n'/$'\n'}" completion bash
+# The CLI's exit status is passed on.
+rc=0
+INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-completion \
+    "$wrapper" completion nope >/dev/null 2>&1 || rc=$?
+if ((rc == 3)); then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    printf 'FAIL (completion script exit status): want 3, got %d\n' "$rc"
+fi
 
 # --- the registry against the real CLI --------------------------------------
 # Every registered command's flags must match the real CLI's --help: the same
@@ -744,6 +780,37 @@ if real_cli=$(find_real_cli); then
     fi
 else
     printf 'skipped: registry vs the real CLI (no infisical on PATH; set INFISICAL_TEST_REAL_BIN)\n'
+fi
+
+# --- zsh completion with the real CLI's script ------------------------------
+# Sourced after compinit, the script registers _infisical for
+# infisical-wrapper; sourced before it, it says to run compinit first.
+if ! command -v zsh >/dev/null; then
+    printf 'skipped: zsh completion (no zsh)\n'
+elif [[ -z ${real_cli-} ]]; then
+    printf 'skipped: zsh completion (no real CLI)\n'
+else
+    zsh_dir=$(mktemp -d)
+    INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$real_cli \
+        "$wrapper" completion zsh >"$zsh_dir/script.zsh"
+    for order in after before; do
+        got=$(cd -- "$zsh_dir" && order=$order zsh -f -c '
+            [[ $order == after ]] && { autoload -Uz compinit; compinit -d zcd; }
+            source ./script.zsh
+            print -r -- "${_comps[infisical-wrapper]-none}"' 2>&1)
+        case $order in
+            after) want=_infisical ;;
+            before) want=$'infisical-wrapper: run compinit before loading this completion script\nnone' ;;
+        esac
+        if [[ $got == "$want" ]]; then
+            pass=$((pass + 1))
+        else
+            fail=$((fail + 1))
+            printf 'FAIL (zsh completion, sourced %s compinit)\n  want: %s\n  got:  %s\n' \
+                "$order" "$want" "$got"
+        fi
+    done
+    rm -rf -- "$zsh_dir"
 fi
 
 printf '%d passed, %d failed\n' "$pass" "$fail"

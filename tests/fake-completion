@@ -1,0 +1,5 @@
+#!/bin/sh
+# A fake CLI for the completion-script tests: `completion bash` prints the
+# input side of each line of fake-completion.txt ("INPUT ==> EXPECTED").
+[ "$*" = "completion bash" ] || { echo "fake-completion: unexpected call: $*" >&2; exit 3; }
+sed 's/ ==> .*//' "$(dirname -- "$0")/fake-completion.txt"
