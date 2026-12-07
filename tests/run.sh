@@ -85,6 +85,14 @@ expect 'REAL secrets-manager secrets set --file=.env' \
     sm secrets set --file .env
 expect 'REAL secrets-manager secrets set --file=/dev/stdin' \
     sm secrets set --stdin
+# --file - means stdin without a bare name too.
+expect 'REAL secrets-manager secrets set --file=/dev/stdin' \
+    sm secrets set --file -
+expect 'REAL secrets-manager secrets create --file=/dev/stdin --env=dev' \
+    sm secrets create --file=- --env dev
+expect 'REAL secrets-manager secrets update --file=/dev/stdin' \
+    sm secrets update --file x.env --file -
+expect_error sm secrets set --file - --stdin
 # --help goes to the real CLI, without the wrapper's flags (it rejects them).
 expect 'REAL sm secrets set MYSECRET --help' \
     sm secrets set MYSECRET --stdin --help
@@ -92,6 +100,14 @@ expect 'REAL sm secrets update -h MYSECRET' \
     sm secrets update --keep-newline=false -h MYSECRET --stdin=true
 expect 'REAL sm secrets update --help -- --stdin' \
     sm secrets update --help -- --stdin
+# The last --help counts, as in the real CLI: --help=false shows no help.
+expect 'REAL secrets-manager secrets update A=@/dev/fd/10' \
+    sm secrets update A --stdin --help=false
+expect 'REAL secrets-manager secrets set A=1' \
+    sm secrets set --help A=1 --help=false
+expect 'REAL sm secrets set --help=false A=1 -h' \
+    sm secrets set --help=false A=1 -h
+expect_error sm secrets set A=1 --help=maybe
 expect_error secrets-manager secrets set A B --file -
 expect_error secrets-manager secrets set MYSECRET --stdin --file ./x
 

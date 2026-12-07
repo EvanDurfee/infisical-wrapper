@@ -73,7 +73,8 @@ All of the above works for `secrets-manager secrets create`, `update`, and
 `set` (the upsert form). Their `--help` shows the CLI's help with a "Wrapper
 Flags" section added, describing `--stdin`, `--keep-newline` and the above.
 
-Without a bare name, `--file` keeps its usual meaning (a .env or YAML file).
+Without a bare name, `--file` keeps its usual meaning (a .env or YAML file);
+`--file -` reads that file from stdin, like a lone `--stdin`.
 
 ### Tab completion
 

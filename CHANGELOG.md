@@ -28,3 +28,7 @@
   CLI; the wrapper used the first.
 - The check for GNU sed no longer accepts a sed that leaves the final newline
   in place.
+- `--help=false` no longer shows help on `secrets-manager secrets create`,
+  `update` and `set`; as in the real CLI, the last `--help` counts.
+- `--file -` without a secret name reads the .env/YAML file from stdin, as a
+  lone `--stdin` does, instead of being passed on as a file named `-`.

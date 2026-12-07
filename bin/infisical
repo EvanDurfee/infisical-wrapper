@@ -507,8 +507,8 @@ iw::run() {
 #   -> secrets-manager secrets {create,update,set} NAME=@PATH
 #
 # With a bare secret name (no `=`), --file supplies that secret's value rather
-# than a .env/YAML file of secrets. `--file -` reads the value from stdin.
-# Without a bare name, --file keeps its usual meaning.
+# than a .env/YAML file of secrets. Without a bare name, --file keeps its
+# usual meaning. Either way, `--file -` means stdin (--file=/dev/stdin).
 #
 # --stdin (wrapper-only) is shorthand for --file=/dev/stdin, so `NAME --stdin`
 # reads NAME's value from stdin and a lone `--stdin` reads a .env/YAML file of
@@ -532,7 +532,9 @@ iw::secret_value_from_file() {
         fi
         iw::passthrough
     fi
-    if iw::opt_index help >/dev/null; then
+    # Like cobra, the last --help counts, so --help=false shows no help.
+    iw::take_bool_opt help
+    if [[ -n $IW_BOOL ]]; then
         iw::help
     fi
 
@@ -541,6 +543,10 @@ iw::secret_value_from_file() {
     iw::take_bool_opt keep-newline
     local keep_newline=$IW_BOOL
     iw::opt_keep_last file
+    local file_idx
+    if file_idx=$(iw::opt_index file) && [[ ${IW_OPT_VALUES[file_idx]} == - ]]; then
+        IW_OPT_VALUES[file_idx]=/dev/stdin
+    fi
     if [[ -n $stdin ]]; then
         if iw::opt_index file >/dev/null; then
             iw::die "--stdin and --file cannot be used together"
@@ -556,7 +562,6 @@ iw::secret_value_from_file() {
         [[ ${IW_ARGS[i]} == *=* ]] || bare+=("$i")
     done
 
-    local file_idx
     if ! file_idx=$(iw::opt_index file); then
         # No value source given: prompt for each bare name if interactive.
         if ((${#bare[@]} > 0)) && [[ -t 0 ]]; then
@@ -573,9 +578,6 @@ iw::secret_value_from_file() {
         iw::die "--file with a secret name takes exactly one name (got ${#bare[@]})"
 
     local src=${IW_OPT_VALUES[file_idx]}
-    if [[ $src == - ]]; then
-        src=/dev/stdin
-    fi
     [[ -n $src ]] || iw::die "--file needs a path (use - for stdin)"
     if [[ $src == /dev/stdin && -z $keep_newline ]]; then
         iw::stdin_without_final_newline
