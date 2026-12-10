@@ -119,6 +119,11 @@ For `secrets-manager` commands it adds:
 and, for any command, `--profile`, `--log-level`, `--log-format` and
 `--log-destination`. Everything else is completed by the CLI.
 
+In bash, zsh and fish, the command after `run ... --` (as in
+`infisical-wrapper sm run --env dev -- git checkout ma<TAB>`) is completed by
+that command's own completion. In bash this needs the bash-completion
+package; without it, only command names are completed, then file names.
+
 Lookups use the `--env`, `--path`, `--projectId`, `--domain`, `--profile`,
 `--org` and `--token` already on the command line, so candidates match the
 command being typed. Secret names come from `secrets get -o json` piped

@@ -744,6 +744,19 @@ iw::_rename_in_completion() {
     local line r=$IW_REAL_NAME n=$IW_NAME
     while IFS= read -r line || [[ -n $line ]]; do
         case $line in
+            # The entry points of the bash and zsh scripts: put the run
+            # hook (see iw::run_hook_bash) in front of cobra's function,
+            # which is renamed to ..._cobra.
+            "__start_$r()")
+                iw::run_hook_bash
+                printf '%s\n' "__start_${r}_cobra()"
+                continue
+                ;;
+            "_$r()")
+                iw::run_hook_zsh
+                printf '%s\n' "_${r}_cobra()"
+                continue
+                ;;
             # bash: complete [-o ...] -F __start_infisical infisical
             *" -F __start_$r $r") line=${line%" $r"}" $n" ;;
             # zsh: the #compdef tag, and the check that runs _infisical when
@@ -762,12 +775,189 @@ iw::_rename_in_completion() {
             *"\"\$funcstack[1]\" = \"_$r\""*) line=${line/"\"_$r\""/"\"_$n\""} ;;
             # fish
             *"type -q \"$r\""* | *"--do-complete \"$r \""*) line=${line/"\"$r"/"\"$n"} ;;
-            "complete -c $r "*) line="complete -c $n ${line#"complete -c $r "}" ;;
+            # The run hook goes right after the line that clears the
+            # program's completions. cobra's entries that complete through
+            # __infisical_prepare_completions (one or, in newer cobra, two,
+            # for -k) are skipped while it applies.
+            "complete -c $r -e")
+                printf '%s\n' "complete -c $n -e"
+                iw::run_hook_fish
+                continue
+                ;;
+            "complete "*"-c $r "*"-n '"*"__${r}_prepare_completions"*)
+                line=${line/" -c $r "/" -c $n "}
+                line=${line/" -n '"/" -n 'not __infisical_wrapper_run_command >/dev/null; and "}
+                ;;
+            "complete "*"-c $r "*) line=${line/" -c $r "/" -c $n "} ;;
             # powershell
             *"-CommandName '$r'"*) line=${line/"'$r'"/"'$n'"} ;;
         esac
         printf '%s\n' "$line"
     done
+}
+
+# The run hooks: in `infisical-wrapper [secrets-manager] run [flags] -- CMD
+# ARGS...`, CMD and ARGS are completed as a command line of their own, by the
+# shell's completion for CMD, as if `infisical-wrapper ... --` weren't there.
+# cobra's protocol has no way to ask the shell for that, so the hooks go into
+# the completion scripts.
+#
+# Each hook walks the words before the one being completed: flags (skipping
+# the value of those that take one as the next word), then `sm` or
+# `secrets-manager` (optional), then `run`, then run's flags, then `--`. Any
+# other word ends the walk, so `secrets get run -- ...` (a secret named run)
+# or `--path run -- ...` is left to cobra. @VALUE_FLAGS@ in a hook is
+# replaced by the flags that take a value, the root's and run's together
+# (root `run` and `secrets-manager run` have the same flags); a value flag in
+# the wrong place is an error the CLI reports anyway.
+
+# Print the hook read from stdin with @VALUE_FLAGS@ replaced by the flags,
+# joined by SEP, then a blank line.
+# shellcheck disable=SC2086  # specs are word-split, as in iw::flags_for
+iw::_print_run_hook() {
+    local sep=$1 hook spec IFS
+    local -a flags=()
+    hook=$(cat)
+    for spec in ${IW_FLAGS[.]} ${IW_FLAGS[secrets-manager run]}; do
+        iw::split_spec "$spec"
+        [[ $IW_SPEC_KIND == value ]] || continue
+        [[ -z $IW_SPEC_SHORT ]] || flags+=("-$IW_SPEC_SHORT")
+        flags+=("--$IW_SPEC_LONG")
+    done
+    IFS=$sep
+    printf '%s\n\n' "${hook//@VALUE_FLAGS@/"${flags[*]}"}"
+}
+
+# bash: _comp_command_offset (bash-completion 2.12+) or _command_offset
+# (older) does the work. Without bash-completion, offer command names for
+# CMD and leave the rest to `complete -o default` (file names).
+#
+# bash splits words at COMP_WORDBREAKS (`--env=dev` is three words, and so is
+# `https://host`), so the walk is over the words joined again where nothing
+# separated them on the line; _iw_at holds where each starts in COMP_WORDS.
+iw::run_hook_bash() {
+    iw::_print_run_hook '|' <<'EOF'
+__start_infisical()
+{
+    local _iw_i _iw_w _iw_gap _iw_pos=0 _iw_state=0 _iw_dash=""
+    local -a _iw_words=() _iw_at=()
+    for ((_iw_i = 0; _iw_i < COMP_CWORD; _iw_i++)); do
+        _iw_w=${COMP_WORDS[_iw_i]}
+        _iw_gap=${COMP_LINE:_iw_pos}
+        _iw_gap=${_iw_gap%%"$_iw_w"*}
+        _iw_pos=$((_iw_pos + ${#_iw_gap} + ${#_iw_w}))
+        if ((_iw_i == 0)) || [[ -n $_iw_gap ]]; then
+            _iw_words+=("$_iw_w")
+            _iw_at+=("$_iw_i")
+        else
+            _iw_words[${#_iw_words[@]} - 1]+=$_iw_w
+        fi
+    done
+    for ((_iw_i = 1; _iw_i < ${#_iw_words[@]}; _iw_i++)); do
+        _iw_w=${_iw_words[_iw_i]}
+        case $_iw_state:$_iw_w in
+            2:--) _iw_dash=${_iw_at[_iw_i]}; break ;;
+            *:--) break ;;
+            *:-*)
+                case $_iw_w in
+                    @VALUE_FLAGS@) _iw_i=$((_iw_i + 1)) ;;
+                esac
+                ;;
+            0:sm | 0:secrets-manager) _iw_state=1 ;;
+            0:run | 1:run) _iw_state=2 ;;
+            *) break ;;
+        esac
+    done
+    if [[ -n $_iw_dash ]]; then
+        if declare -F _comp_command_offset >/dev/null; then
+            _comp_command_offset $((_iw_dash + 1))
+        elif declare -F _command_offset >/dev/null; then
+            _command_offset $((_iw_dash + 1))
+        else
+            COMPREPLY=()
+            if ((_iw_dash + 1 == COMP_CWORD)); then
+                mapfile -t COMPREPLY < <(compgen -c -- "${COMP_WORDS[COMP_CWORD]}")
+            fi
+        fi
+        return
+    fi
+    __start_infisical_cobra "$@"
+}
+EOF
+}
+
+# zsh: drop the words up to the `--` and let _normal complete the rest, as
+# _precommand does for `nice CMD ...`.
+iw::run_hook_zsh() {
+    iw::_print_run_hook '|' <<'EOF'
+_infisical()
+{
+    local _iw_i _iw_state=0 _iw_dash=0
+    for (( _iw_i = 2; _iw_i < CURRENT; _iw_i++ )); do
+        case $_iw_state:$words[_iw_i] in
+            2:--) _iw_dash=$_iw_i; break ;;
+            *:--) break ;;
+            *:-*)
+                case $words[_iw_i] in
+                    @VALUE_FLAGS@) (( _iw_i++ )) ;;
+                esac
+                ;;
+            0:sm | 0:secrets-manager) _iw_state=1 ;;
+            0:run | 1:run) _iw_state=2 ;;
+            *) break ;;
+        esac
+    done
+    if (( _iw_dash )); then
+        shift $_iw_dash words
+        (( CURRENT -= _iw_dash ))
+        _normal
+        return
+    fi
+    _infisical_cobra "$@"
+}
+EOF
+}
+
+# fish: `__infisical_wrapper_run_command` prints CMD ARGS (escaped, plus the
+# token being completed) and succeeds when the cursor is past `run ... --`;
+# `complete -C` completes that line. cobra's own entries are skipped then.
+iw::run_hook_fish() {
+    iw::_print_run_hook ' ' <<'EOF'
+function __infisical_wrapper_run_command
+    set -l args (commandline -opc)
+    set -l state 0
+    set -l dash 0
+    set -l i 2
+    while test $i -le (count $args)
+        switch "$state:$args[$i]"
+            case 2:--
+                set dash $i
+                break
+            case '*:--'
+                break
+            case '*:-*'
+                contains -- $args[$i] @VALUE_FLAGS@; and set i (math $i + 1)
+            case 0:sm 0:secrets-manager
+                set state 1
+            case 0:run 1:run
+                set state 2
+            case '*'
+                break
+        end
+        set i (math $i + 1)
+    end
+    test $dash -gt 0; or return 1
+    set -e args[1..$dash]
+    set -l line
+    # (`string escape` with no arguments would read stdin.)
+    set -q args[1]; and set line (string escape -- $args)
+    set -l tok (commandline -ct)
+    string join ' ' -- $line "$tok"
+    return 0  # string join fails when given just one string
+end
+
+complete -c infisical-wrapper -n '__infisical_wrapper_run_command >/dev/null' -f -a '(complete -C (__infisical_wrapper_run_command))'
+EOF
 }
 
 readonly IW_DIR_NOSPACE=2 IW_DIR_NOFILE=4

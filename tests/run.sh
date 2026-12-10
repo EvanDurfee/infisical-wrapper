@@ -687,7 +687,8 @@ expect_found 'real CLI: --version' real:a \
 # `completion SHELL` passes on the real CLI's script, registered for
 # infisical-wrapper instead of infisical. tests/fake-completion.txt holds the
 # lines of cobra's scripts that name the program, plus some to leave alone,
-# as "INPUT ==> EXPECTED" (\n in EXPECTED is a line break).
+# as "INPUT ==> EXPECTED" (\n in EXPECTED is a line break, and @run_hook_SHELL@
+# the output of iw::run_hook_SHELL).
 expect_completion_script() {
     local want=$1 got rc=0
     shift
@@ -702,7 +703,16 @@ expect_completion_script() {
     fi
 }
 want=$(sed 's/.* ==> //' "$here/fake-completion.txt")
-expect_completion_script "${want//'\n'/$'\n'}" completion bash
+want=${want//'\n'/$'\n'}
+for sh in bash zsh fish; do
+    # shellcheck source=/dev/null
+    # Each hook ends with a blank line, which $(...) drops. (At the end of
+    # an entry, the entry's own line break is that blank line's.)
+    hook=$(source "$wrapper" && "iw::run_hook_$sh")
+    want=${want//"@run_hook_$sh@"$'\n'/"$hook"$'\n\n'}
+    want=${want//"@run_hook_$sh@"/"$hook"$'\n\n'}
+done
+expect_completion_script "$want" completion bash
 # The CLI's exit status is passed on.
 rc=0
 INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$here/fake-completion \
@@ -712,6 +722,144 @@ if ((rc == 3)); then
 else
     fail=$((fail + 1))
     printf 'FAIL (completion script exit status): want 3, got %d\n' "$rc"
+fi
+
+# --- completing the command after `run ... --` ------------------------------
+# The hooks hand it to the shell's completion for that command; anything else
+# goes to cobra's function (stubbed here to answer "cobra").
+
+# check_run_hook WHAT WANT GOT
+check_run_hook() {
+    if [[ $3 == "$2" ]]; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL (run hook, %s)\n  want: %q\n  got:  %q\n' "$1" "$2" "$3"
+    fi
+}
+
+# Command lines (completing `mycm`) where the hook completes the command...
+run_hook_lines=(
+    'infisical-wrapper sm run --env dev -- mycm'
+    'infisical-wrapper run -e dev -- mycm'
+    'infisical-wrapper -l debug secrets-manager run --path=/a -- mycm'
+    'infisical-wrapper --domain https://example.com run -- mycm'
+    'infisical-wrapper sm run --env run -- mycm'
+    'infisical-wrapper sm run --env -- -- mycm'
+)
+# ...and where it is left to cobra: `--` is not after `run`, the command.
+cobra_lines=(
+    'infisical-wrapper secrets get -- mycm'
+    'infisical-wrapper sm secrets get run -- mycm'
+    'infisical-wrapper sm secrets get --path run -- mycm'
+    'infisical-wrapper sm secrets get --path=run -- mycm'
+    'infisical-wrapper -- run -- mycm'
+)
+
+# run_hook_bash BASH_COMPLETION_FILE COMMAND_LINE  (the last word is completed)
+# COMP_WORDS is split as bash does by default, at = and : too.
+run_hook_bash() {
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    bash -c '
+        [[ -z $1 ]] || source "$1"
+        # (In $(...): sourcing the wrapper turns on set -eu, which
+        # bash-completion is not written for.)
+        eval "$(source "$2" && iw::run_hook_bash)"
+        __start_infisical_cobra() { COMPREPLY=(cobra); }
+        mycmd() { :; }
+        complete -W "alpha beta" mycmd
+        COMP_LINE=$3
+        COMP_POINT=${#COMP_LINE}
+        COMP_WORDS=()
+        read -ra ws <<<"$COMP_LINE"
+        for w in "${ws[@]}"; do
+            while [[ $w =~ ^([^=:]*)([=:])(.*)$ ]]; do
+                [[ -z ${BASH_REMATCH[1]} ]] || COMP_WORDS+=("${BASH_REMATCH[1]}")
+                COMP_WORDS+=("${BASH_REMATCH[2]}")
+                w=${BASH_REMATCH[3]}
+            done
+            [[ -z $w ]] || COMP_WORDS+=("$w")
+        done
+        COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+        __start_infisical infisical-wrapper
+        printf "%s\n" "${COMPREPLY[@]}" | sort
+    ' - "$1" "$wrapper" "$2" 2>/dev/null
+}
+
+bash_completion=""
+for f in /usr/share/bash-completion/bash_completion /etc/bash_completion; do
+    [[ -r $f ]] && bash_completion=$f && break
+done
+for bc in "" ${bash_completion:+"$bash_completion"}; do
+    what="bash${bc:+ with bash-completion}"
+    for line in "${run_hook_lines[@]}"; do
+        check_run_hook "$what, $line" mycmd "$(run_hook_bash "$bc" "$line" | grep -x mycmd)"
+    done
+    for line in "${cobra_lines[@]}"; do
+        check_run_hook "$what, $line" cobra "$(run_hook_bash "$bc" "$line")"
+    done
+    check_run_hook "$what, not yet past --" cobra \
+        "$(run_hook_bash "$bc" 'infisical-wrapper sm run --')"
+    if [[ -n $bc ]]; then
+        check_run_hook "$what, the command's arguments" alpha \
+            "$(run_hook_bash "$bc" 'infisical-wrapper run -e dev -- mycmd al')"
+    fi
+done
+[[ -n $bash_completion ]] || printf 'skipped: run hook with bash-completion (not installed)\n'
+
+if command -v zsh >/dev/null; then
+    # run_hook_zsh COMMAND_LINE
+    # The _normal stub prints CURRENT and the words it was given.
+    run_hook_zsh() {
+        # shellcheck disable=SC2016  # expanded by zsh
+        zsh -f -c '
+            eval "$(bash -c "source \"\$1\" && iw::run_hook_zsh" - $1)"
+            _infisical_cobra() { print cobra }
+            _normal() { print -r -- "$CURRENT:${(j: :)words}" }
+            words=(${(z)2})
+            CURRENT=$#words
+            _infisical
+        ' - "$wrapper" "$1" 2>&1
+    }
+    for line in "${run_hook_lines[@]}"; do
+        check_run_hook "zsh, $line" 1:mycm "$(run_hook_zsh "$line")"
+    done
+    for line in "${cobra_lines[@]}"; do
+        check_run_hook "zsh, $line" cobra "$(run_hook_zsh "$line")"
+    done
+    check_run_hook 'zsh, not yet past --' cobra "$(run_hook_zsh 'infisical-wrapper sm run --')"
+    check_run_hook "zsh, the command's arguments" '2:mycmd al' \
+        "$(run_hook_zsh 'infisical-wrapper run -e dev -- mycmd al')"
+else
+    printf 'skipped: run hook in zsh (no zsh)\n'
+fi
+
+if command -v fish >/dev/null; then
+    # run_hook_fish COMMAND_LINE
+    # (The stub answers TOKENcobra, as fish drops what does not match TOKEN.)
+    run_hook_fish() {
+        # shellcheck disable=SC2016  # expanded by fish
+        fish --no-config -c '
+            source (bash -c "source \"\$1\" && iw::run_hook_fish" - $argv[1] | psub)
+            function __infisical_prepare_completions; set -g __infisical_comp_results (commandline -ct)cobra; end
+            complete -c infisical-wrapper -n "not __infisical_wrapper_run_command >/dev/null; and __infisical_prepare_completions" -f -a "\$__infisical_comp_results"
+            function mycmd; end
+            complete -c mycmd -f -a "alpha beta"
+            complete -C $argv[2] | string replace -r "\t.*" "" | sort
+        ' "$wrapper" "$1" 2>/dev/null
+    }
+    for line in "${run_hook_lines[@]}"; do
+        check_run_hook "fish, $line" mycmd "$(run_hook_fish "$line" | grep -x mycmd)"
+    done
+    for line in "${cobra_lines[@]}"; do
+        check_run_hook "fish, $line" mycmcobra "$(run_hook_fish "$line")"
+    done
+    check_run_hook 'fish, not yet past --' --cobra \
+        "$(run_hook_fish 'infisical-wrapper sm run --')"
+    check_run_hook "fish, the command's arguments" alpha \
+        "$(run_hook_fish 'infisical-wrapper run -e dev -- mycmd al')"
+else
+    printf 'skipped: run hook in fish (no fish)\n'
 fi
 
 # --- the registry against the real CLI --------------------------------------
@@ -846,6 +994,51 @@ else
         fi
     done
     rm -rf -- "$zsh_dir"
+fi
+
+# --- run hooks in the real CLI's scripts ------------------------------------
+# The hooks are put in by matching lines of cobra's scripts; if a newer cobra
+# writes them differently, completion after `run ... --` stops working with
+# no error, so check each script has its hook. In fish, every entry that
+# completes through cobra must also be skipped while the hook applies.
+if [[ -z ${real_cli-} ]]; then
+    printf 'skipped: run hooks in the real scripts (no real CLI)\n'
+else
+    for sh in bash zsh fish; do
+        script=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$real_cli \
+            "$wrapper" completion "$sh" 2>/dev/null)
+        # shellcheck source=/dev/null
+        hook=$(source "$wrapper" && "iw::run_hook_$sh")
+        problems=()
+        [[ $script == *"$hook"* ]] || problems+=("the hook is missing")
+        case $sh in
+            bash) [[ $script == *$'\n__start_infisical_cobra()\n'* ]] ||
+                problems+=("cobra's __start_infisical is not renamed") ;;
+            zsh) [[ $script == *$'\n_infisical_cobra()\n'* ]] ||
+                problems+=("cobra's _infisical is not renamed") ;;
+            fish)
+                unguarded=$(grep -- '__infisical_prepare_completions' <<<"$script" |
+                    grep '^complete ' | grep -v -- "-n 'not __infisical_wrapper_run_command >/dev/null; and ")
+                [[ -z $unguarded ]] || problems+=("cobra entries not skipped: $unguarded")
+                ;;
+        esac
+        if ((${#problems[@]} == 0)); then
+            pass=$((pass + 1))
+        else
+            fail=$((fail + 1))
+            printf 'FAIL (run hook in the real %s script): %s\n' "$sh" "${problems[*]}"
+        fi
+    done
+    if command -v fish >/dev/null; then
+        got=$(INFISICAL_WRAPPER_DRY_RUN='' INFISICAL_REAL_BIN=$real_cli \
+            "$wrapper" completion fish 2>/dev/null | fish --no-config -c '
+                source
+                function mycmd; end
+                complete -c mycmd -f -a "alpha beta"
+                complete -C "infisical-wrapper sm run --env dev -- mycmd al" | string replace -r "\t.*" ""
+            ' 2>&1)
+        check_run_hook 'the real fish script' alpha "$got"
+    fi
 fi
 
 # --- completion shows the CLI's warning that .infisical.yaml set the domain --

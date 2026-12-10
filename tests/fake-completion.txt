@@ -1,14 +1,19 @@
 # bash completion V2 for infisical ==> # bash completion V2 for infisical
 __infisical_debug() ==> __infisical_debug()
+__start_infisical() ==> @run_hook_bash@__start_infisical_cobra()
     requestComp="${words[0]} __complete ${args[*]}" ==>     requestComp="${words[0]} __complete ${args[*]}"
     complete -o default -F __start_infisical infisical ==>     complete -o default -F __start_infisical infisical-wrapper
     complete -o default -o nospace -F __start_infisical infisical ==>     complete -o default -o nospace -F __start_infisical infisical-wrapper
 #compdef infisical ==> #compdef infisical-wrapper\nif (( $+functions[compdef] )); then\n    compdef _infisical infisical-wrapper\nelse\n    print -u2 'infisical-wrapper: run compinit before loading this completion script'\nfi
-_infisical() ==> _infisical()
+_infisical() ==> @run_hook_zsh@_infisical_cobra()
 if [ "$funcstack[1]" = "_infisical" ]; then ==> if [ "$funcstack[1]" = "_infisical-wrapper" ]; then
     _infisical ==>     _infisical
 if type -q "infisical" ==> if type -q "infisical-wrapper"
     complete --do-complete "infisical " > /dev/null 2>&1 ==>     complete --do-complete "infisical-wrapper " > /dev/null 2>&1
-complete -c infisical -e ==> complete -c infisical-wrapper -e
-complete -c infisical -n '__infisical_prepare_completions' -f -a '$__infisical_comp_results' ==> complete -c infisical-wrapper -n '__infisical_prepare_completions' -f -a '$__infisical_comp_results'
+complete -c infisical -e ==> complete -c infisical-wrapper -e\n@run_hook_fish@
+complete -c infisical -n '__infisical_prepare_completions' -f -a '$__infisical_comp_results' ==> complete -c infisical-wrapper -n 'not __infisical_wrapper_run_command >/dev/null; and __infisical_prepare_completions' -f -a '$__infisical_comp_results'
+# newer cobra: -k keeps the order when the program asks for it ==> # newer cobra: -k keeps the order when the program asks for it
+complete -c infisical -n '!__infisical_requires_order_preservation && __infisical_clear_perform_completion_once_result' ==> complete -c infisical-wrapper -n '!__infisical_requires_order_preservation && __infisical_clear_perform_completion_once_result'
+complete -c infisical -n 'not __infisical_requires_order_preservation && __infisical_prepare_completions' -f -a '$__infisical_comp_results' ==> complete -c infisical-wrapper -n 'not __infisical_wrapper_run_command >/dev/null; and not __infisical_requires_order_preservation && __infisical_prepare_completions' -f -a '$__infisical_comp_results'
+complete -k -c infisical -n '__infisical_requires_order_preservation && __infisical_prepare_completions' -f -a '$__infisical_comp_results' ==> complete -k -c infisical-wrapper -n 'not __infisical_wrapper_run_command >/dev/null; and __infisical_requires_order_preservation && __infisical_prepare_completions' -f -a '$__infisical_comp_results'
 Register-ArgumentCompleter -CommandName 'infisical' -ScriptBlock $__infisicalCompleterBlock ==> Register-ArgumentCompleter -CommandName 'infisical-wrapper' -ScriptBlock $__infisicalCompleterBlock
